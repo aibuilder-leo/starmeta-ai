@@ -169,6 +169,25 @@ export class WebSource {
     return { files, changed: files.filter(file => changed.has(file)) };
   }
 
+  private atMap(reference: string, file: string) {
+    requireWeb(this.writable.includes(file), '超出允许的源码范围');
+    return this.git(['ls-tree', reference, '--', file]).startsWith('100644 blob ') ? this.read(reference, file) : '';
+  }
+
+  // Point to a narrow changed span in the failing file. Never transmit the removed bytes.
+  recentEdit(reference: string, file: string, code: string) {
+    const old = this.atMap(reference, file);
+    if (!old || old === code) return;
+    let start = 0, tail = 0;
+    while (start < old.length && old[start] === code[start]) start++;
+    const rest = Math.min(old.length, code.length) - start;
+    while (tail < rest && old.at(-tail - 1) === code.at(-tail - 1)) tail++;
+    const end = code.length - tail;
+    if (Math.max(end, old.length - tail) - start > 200) return;
+    return { line: code.slice(0, start).split('\n').length, left: code.slice(Math.max(0, start - 60), start),
+      text: code.slice(start, end), right: code.slice(end, end + 60) };
+  }
+
   apply(sha: string, changes: Change[], allowed: string[], check?: { reference: string; expected: string[] }) {
     this.git(['read-tree', sha]);
     const files = [...new Set(changes.map(c => c.file))];
@@ -183,7 +202,7 @@ export class WebSource {
         body = body.replace(before, () => after);
       }
       if (check && check.reference !== this.base && swapsStateText(file, original, body, check.expected, () =>
-        this.git(['ls-tree', check.reference, '--', file]).startsWith('100644 blob ') ? this.read(check.reference, file) : '')) {
+        this.atMap(check.reference, file))) {
         throw new StateTextSwap('修改调换了原有的状态提示，其他分支的行为还需要核实。');
       }
       const oid = this.git(['hash-object', '-w', '--stdin'], body).trim();

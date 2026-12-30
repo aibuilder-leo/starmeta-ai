@@ -163,16 +163,18 @@ export async function develop(ask: Ask, repo: WebSource, sha: string, reference:
   const sources = selected.map(file => ({ file, changed: changed.includes(file), code: repo.read(sha, file, 65000) })).filter(s => s.code);
   const usable = sources.filter((s, i) => sources.slice(0, i + 1).reduce((n, f) => n + f.code.length, 0) < 68000);
   requireWeb(usable.length, '定位到的源文件不适合自动修复');
+  const inputs = usable.map(s => ({ ...s, recentEdit: s.changed && !previous.some(p => p.retained && p.files.includes(s.file))
+    ? repo.recentEdit(reference, s.file, s.code) : undefined }));
   const expected = route.expect.flatMap(([, rule, value]) => ['text', 'content'].includes(rule) && value ? [value] : []);
   const propose = async (feedback = '') => {
-    const solution = await ask('repair', '你是前端开发。根据给定可复现症状修正其根因。changed 为 true 表示文件在建图到出错版本间发生过变更。核对实际交互和代码，保留无关变更。若预期提示已存在，请优先检查触发条件和分支顺序，保留其他状态的行为，不要为通过断言调换提示。mappedLimits 为建图时实测的输入长度上限，请保留已确认的限制，不能靠猜测放宽限制。不要改动无关行为，不要硬编码输入，不要修改测试、校验或权限。只输出 {summary,changes:[{file,before,after}]}。before 必须是所给文件中能唯一匹配的原文（包含准确空白），after 是替换后的新片段。仅做最小范围的文本替换。' + feedback,
-      { symptom, sources: usable }, repair);
+    const solution = await ask('repair', '你是前端开发。根据给定可复现症状修正其根因。changed 为 true 表示文件在建图到出错版本间发生过变更。recentEdit 标出出错版本的小范围变动，按 left、text、right 连接即为当前源码片段。text 为空表示删除发生在 left 和 right 之间。请先核对该处能否解释症状，只改必要字符。保留其他状态、判断顺序与提示的对应关系。若提示已存在，检查触发条件，不要移动或调换文案。mappedLimits 为建图时实测的输入长度上限，请保留已确认的限制，不能靠猜测放宽限制。不要改动无关行为，不要硬编码输入，不要修改测试、校验或权限。只输出 {summary,changes:[{file,before,after}]}。before 必须是所给文件中能唯一匹配的原文（包含准确空白），after 是替换后的新片段。仅做最小范围的文本替换。' + feedback,
+      { symptom, sources: inputs }, repair);
     return repo.apply(sha, solution.changes, usable.map(s => s.file), { reference, expected });
   };
   try { return await propose(); }
   catch (error) {
     if (!(error instanceof StateTextSwap)) throw error;
-    return propose('上一份方案调换了不同状态的提示，已退回。请保留文案所在分支，核对相邻状态，最小化修改。');
+    return propose('上一份方案调换了不同状态的提示，已退回。保持各分支的先后顺序、文案和归属，核对显示条件本身，只修正错误的判定表达式。');
   }
 }
 

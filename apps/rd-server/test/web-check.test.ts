@@ -246,7 +246,8 @@ describe('Web 项目走查边界', () => {
     await develop(ask, repo, attempt.sha, sha, controls, route, walk(false), []);
     expect(asked[0]).toMatchObject({ changed: ['format.js'], symptom: { goal: route.goal } });
     expect(JSON.stringify(asked)).not.toMatch(/private\.js|format\.test\.js|slice\(0, -1\)/);
-    expect(asked[1]).toMatchObject({ sources: [{ file: 'format.js', changed: true }] });
+    expect(asked[1]).toMatchObject({ sources: [{ file: 'format.js', changed: true,
+      recentEdit: { text: '', line: 1, right: '1);\n' } }] });
   });
 
   it('rechecks moving existing state messages and permits undoing a genuine label swap', async () => {
@@ -270,7 +271,10 @@ describe('Web 项目走查边界', () => {
       let requests = 0;
       const ask: Ask = async (role, _prompt, input, schema) => {
         if (role === 'locate') return schema.parse({ summary: 'unit', files: [file] });
-        if (original === error) expect(JSON.stringify(input)).not.toContain('!item');
+        if (original === error) {
+          expect(JSON.stringify(input)).not.toContain('!item');
+          expect(input).toMatchObject({ sources: [{ recentEdit: { text: '', right: expect.stringMatching(/^item \?/) } }] });
+        }
         const after = ++requests === 1 || repeat ? swap(original) : original.replace('item ?', '!item ?');
         return schema.parse({ summary: 'unit', changes: [{ file, before: original, after }] });
       };
