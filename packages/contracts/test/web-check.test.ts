@@ -1,9 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { ProductOutline, WebRun, ancillaryIndex, WebScene, WebSite, WebControl, WebCheckCommand, WebPath, WebWalk } from '../src/rd';
+import { ProductOutline, WebRun, ancillaryIndex, webMapReadiness, WebScene, WebSite, WebControl, WebCheckCommand, WebPath, WebWalk } from '../src/rd';
 
 const hash = 'sha256:' + '1'.repeat(64);
 const run = { action: 'run', employeeId: 'member', requestId: crypto.randomUUID(), confirmed: true, sha: 'a'.repeat(40), revision: hash, scope: ['w1'], repair: false };
 describe('Web 项目走查', () => {
+  it('keeps blocked previews for inspection and distinguishes a mismatch from an inaccessible route', () => {
+    const blocked = { route: 'w1', outcome: 'blocked' as const, denied: 1 };
+    const all = webMapReadiness([blocked]);
+    expect(all.status).toBe('blocked');
+    expect(all.message).toContain('写请求');
+    expect(all.message).not.toContain('选出');
+    const mixed = webMapReadiness([blocked, { route: 'w2', outcome: 'fail', denied: 0 }]);
+    expect(mixed.status).toBe('draft');
+    expect([...mixed.blocked]).toEqual(['w1']);
+    expect(mixed.message).toContain('1 条受阻');
+    expect(mixed.message).toContain('预期不符');
+    expect(webMapReadiness([{ ...blocked, denied: 0 }]).message).not.toContain('写请求');
+    expect(webMapReadiness(undefined).blocked.size).toBe(0);
+  });
+
   it('preserves the actual parent when retrying from the same source', () => {
     const candidate = { sha: 'b'.repeat(40), from: run.sha, at: new Date().toISOString(), patch: hash,
       status: 'rejected', attempt: 1, files: ['index.html'] };

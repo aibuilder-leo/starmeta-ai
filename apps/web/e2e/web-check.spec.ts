@@ -303,6 +303,9 @@ test('受阻的浏览器观察和已实拍的候选都能逐步回放，不能�
   const route = { id: 'w1', area: '计划', title: '查看本周计划', goal: '可以查看日历', actions: [['c1', 'click', '']], expect: [['page', 'text', '本周计划']] };
   const sample = { id: 'sample', route: 'w1', outcome: 'pass', frames: [first, second] };
   let drafted = false;
+  let rejected = false;
+  let mixed = false;
+  const blocked = { ...sample, outcome: 'blocked', denied: 1, note: '写请求已拦截' };
   await page.setContent('<h1>计划台</h1>');
   const jpg = await page.screenshot({ type: 'jpeg' });
   await page.route('**/rd-api/api/**', r => {
@@ -314,7 +317,9 @@ test('受阻的浏览器观察和已实拍的候选都能逐步回放，不能�
     if (path.endsWith('/web-check')) return r.fulfill({ json: { enabled: true, sha, history: [],
       employees: [{ id: 'e1', name: '小研', repair: false }],
       ...(drafted ? { current: { ...run, mapRevision: image('3'), status: 'draft', message: '候选已生成' },
-        map: { ...survey, sha, revision: image('3'), at: stamp, discovery: { summary: '建图依据' }, routes: [route], samples: [sample] } } :
+        map: { ...survey, sha, revision: image('3'), at: stamp, discovery: { summary: '建图依据' },
+          routes: mixed ? [route, { ...route, id: 'w2', title: '核对下周计划' }] : [route],
+          samples: mixed ? [blocked, { ...sample, route: 'w2', outcome: 'fail' }] : [rejected ? blocked : sample] } } :
         { current: { ...run, status: 'blocked', message: '模型服务返回 HTTP 403', survey } }) } });
     return r.fulfill({ status: 404, json: {} });
   });
@@ -335,6 +340,26 @@ test('受阻的浏览器观察和已实拍的候选都能逐步回放，不能�
   await details.getByRole('button', { name: '走查这条路径' }).click();
   await expect(page.getByRole('dialog').getByText('查看本周计划')).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('checkbox').first()).not.toBeChecked();
+
+  // A stored draft from before blocked paths were distinguished must be safe to reopen.
+  rejected = true;
+  await page.reload();
+  await expect(page.getByText(/全部 1 条候选路径受阻/)).toBeVisible();
+  await expect(details.getByRole('img', { name: '点击 · 日历' })).toBeVisible();
+  await expect(details.getByText('写请求已拦截')).toBeVisible();
+  await expect(page.getByRole('button', { name: '重新建图' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: /走查这条路径|选择全部|走查所选路径/ })).toHaveCount(0);
+  await page.getByRole('button', { name: '建图依据' }).click();
+  await expect(page.getByRole('dialog').getByText(/其中 1 条受阻/)).toBeVisible();
+
+  mixed = true;
+  await page.reload();
+  await expect(page.getByText(/1 条受阻，只能回看/)).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: '走查 查看本周计划' })).toHaveCount(0);
+  await page.getByRole('button', { name: '选择全部' }).click();
+  await page.getByRole('button', { name: '走查所选路径 · 1' }).click();
+  await expect(page.getByRole('dialog').getByText('核对下周计划')).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('查看本周计划')).toHaveCount(0);
 });
 
 test('同版多批走查可追溯到原记录，重复执行取最新结论，不拼接其他地图与候选', async ({ page }) => {
