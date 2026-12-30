@@ -98,6 +98,7 @@ const opened = openServer(dataDir, {
   projectName: env.STARMATE_PROJECT_NAME,
   runtime: modelConfig ? new DshCodingRuntime(modelConfig) : runtimeFromEnv(env),
   ...(modelConfig ? { chatRuntime: new DshChatRuntime(dataDir, modelConfig) } : {}),
+  webCheckImage: env.STARMATE_WEB_CHECK_IMAGE?.trim(),
   ...(pilot && modelConfig ? { desktop: { config: pilot, model: modelConfig } } : {}),
   repositories,
   ...(githubConnectorOwner && githubConnectorAutoEnroll ? { githubConnectorOwner } : {}),

@@ -41,6 +41,8 @@ writable:
   shellDefault: "off"
   selfEnrollment: false
   maxProjectSandboxes: 6
+  # Optional digest-pinned browser image. Requires the real DSH and Pod sandbox.
+  webCheckImage: ""
   # Optional second PVC that receives a verified copy of every daily backup.
   backupMirrorClaim: ""
   # Service account used to create sandbox pods. Leave empty to disable token mounting.

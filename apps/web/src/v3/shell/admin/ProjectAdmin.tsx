@@ -9,7 +9,7 @@ import { api } from '../../api';
 import { DutyDialog, changeDutyState } from '../../duty/DutiesPage';
 import { SystemDialog, VerificationSettings, changeCloudAccess } from '../../project/ProjectPage';
 import { projectReadiness, useSecondApprover } from '../../desk/ReadinessChecklist';
-import { adminLink } from '../route';
+import { adminLink, shellLink } from '../route';
 import { useRepositorySource } from '../../project/RepositorySource';
 import type { P1WpsBindingView } from '@starmeta-ai/contracts/rd';
 import { ProjectIntegrationsPanel, useIntegrationRead } from '../../settings/ProjectIntegrationsPanel';
@@ -54,6 +54,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const hosts = { github: 'GitHub', gitlab: 'GitLab', fake: '模拟代码托管' };
   const host = connection ? connection.source === 'ezone-token' ? 'Ezone' : 'GitHub' : project.codeHostKind ? hosts[project.codeHostKind] : '未配置';
   return <>
+    {overview.webCheckProjectIds?.includes(project.id) && canManage && (tab === 'overview' || tab === 'run') &&
+      <div className="card"><h2>Web 自我走查</h2><a className="btn sm" href={shellLink('/check/' + encodeURIComponent(project.id))}>打开产品地图</a></div>}
     {project.desktopPilot && canManage && !overview.preview && (tab === 'overview' || tab === 'run') &&
       <div className="sd-project"><ProjectMap key={project.id} projectId={project.id} onChanged={refresh} /></div>}
     {tab === 'intake' && canManage && overview.intakeProjectIds?.includes(project.id) &&

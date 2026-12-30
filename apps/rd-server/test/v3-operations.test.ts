@@ -10,7 +10,8 @@ afterEach(()=> {vi.unstubAllEnvs();vi.restoreAllMocks();});
 
 it('reserves verifier capacity, accounts for in-flight work, and unwinds reservations on errors',async()=>{
   const rows: {task_id:string;purpose:string;state:string}[]=[];
-  const deps={store:{database:{all:()=>rows,get:()=>undefined}},drives:new Map()} as unknown as ControlPlaneDeps;
+  const leases = new Map<string, unknown>();
+  const deps={store:{database:{all:()=>rows,get:()=>undefined},getSetting:(key:string)=>leases.get(key)},drives:new Map()} as unknown as ControlPlaneDeps;
   vi.stubEnv('STARMATE_MAX_PROJECT_SANDBOXES','3');
   await withWorkSlot(deps,'p','1',async()=>{
     await expect(withWorkSlot(deps,'p','1',async()=>true)).rejects.toThrow();
@@ -18,6 +19,10 @@ it('reserves verifier capacity, accounts for in-flight work, and unwinds reserva
       expect(hasRoom(deps,'p')).toBe(false);
       expect(hasRoom(deps,'q')).toBe(true);
       expect(hasRoom(deps,'p','verify',true)).toBe(true);
+      leases.set('web-check:lease:p', { taskId: 'browser' });
+      expect(hasRoom(deps,'p','verify',true)).toBe(false);
+      expect(hasRoom(deps,'q','verify',true)).toBe(true);
+      leases.clear();
       await expect(withWorkSlot(deps,'p','3',async()=>true)).rejects.toThrow();
     });
     await expect(withWorkSlot(deps,'p','3',async()=>{throw Error('offline');})).rejects.toThrow('offline');

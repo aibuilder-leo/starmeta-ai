@@ -235,7 +235,7 @@ export function ShellApp() {
     ? (chatContext?.id === route.id ? chatContext : chats.find(chat => chat.id === route.id)) : undefined;
   // Explicit project pages own the current scope, including on reload and back/forward.
   // Never fall back to a different project's meetings while the route is inaccessible.
-  const routeProjectId = route.name === 'meetings' || route.name === 'explore' || route.name === 'intake' || (route.name === 'admin' && route.section === 'project')
+  const routeProjectId = route.name === 'meetings' || route.name === 'explore' || route.name === 'check' || route.name === 'intake' || (route.name === 'admin' && route.section === 'project')
     ? route.id : activeChat?.projectId;
   const project = routeProjectId ? projects.find(p => p.id === routeProjectId)
     : projects.find(p => p.id === projectId) ?? projects[0];
@@ -318,8 +318,9 @@ export function ShellApp() {
   const intakePath = '/intake' + (project && intakeProjects.some(p => p.id === project.id) ? '/' + encodeURIComponent(project.id) : '');
   const exploreProjects = available ? projects.filter(p => overview?.explorationProjectIds?.includes(p.id)) : [];
   const discovery = available && !!overview?.discovery;
+  const checkProjects = available ? projects.filter(p => overview?.webCheckProjectIds?.includes(p.id)) : [];
   const canExplore = discovery || exploreProjects.length > 0;
-  const proactive = route.name === 'explore' || route.name === 'intake';
+  const proactive = route.name === 'explore' || route.name === 'check' || route.name === 'intake';
   const goals = scopeReady && !overview?.preview && !!overview?.goals;
   const [goalDraft,delegate] = useState<{scope:string;seed:Seed}>();
   const goalScope = JSON.stringify([userId,scopeKey,goals]);
@@ -353,15 +354,15 @@ export function ShellApp() {
         {narrow && <header className="mobile-head"><button ref={navToggle} type="button" className="icon" aria-label="打开导航" aria-expanded={sheet === 'nav'} onClick={() => show('nav')}><WorkspaceIcon name="menu" size={20}/></button>
           {route.name === 'home' || route.name === 'assistant' ? <AssistantTabs following={route.name === 'assistant'}/> : <b><StarMark/>SkyCoder</b>}
           {route.name === 'assistant' ? <span className="mobile-spacer"/> :
-            ['brief','explore','intake','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> :
+            ['brief','explore','check','intake','goals'].includes(route.name) ? <a className="brief-home" href={shellLink('/')}>工作台</a> :
               <button type="button" className="icon" aria-label="打开详情" aria-expanded={sheet === 'detail'} onClick={() => show('detail')}><WorkspaceIcon name="panel" size={20}/></button>}</header>}
         {sheet && <div className="modal-bg mobile-overlay" onClick={() => show(undefined)} aria-hidden="true" />}
         <NavPane go={go} onRemove={onRemove} collapsed={!narrow && collapsed.c1} onToggle={() => toggle('c1')} route={route} chats={chats} groups={groups}
           projects={projects} projectId={project?.id} meName={meName} inbox={inbox} closeSheet={() => show(undefined)}
           exploration={<>{goals && <GoalNav key={goalScope} active={route.name==='goals'} go={go}/>}
-            {(canExplore || intakeProjects.length > 0) && <button type="button" className="work-story"
+            {(canExplore || intakeProjects.length > 0 || checkProjects.length > 0) && <button type="button" className="work-story"
               aria-current={proactive ? 'page' : undefined}
-              onClick={() => proactive ? show(undefined) : go(canExplore ? '/explore' : intakePath)}>
+              onClick={() => proactive ? show(undefined) : go(canExplore ? '/explore' : intakeProjects.length ? intakePath : '/check')}>
               <WorkspaceIcon name="compass"/>主动工作</button>}</>}
           projectEntry={registration.available && <button type="button" className="entry-project"
             aria-label={registration.allowed ? '接入项目' : '项目接入说明'} aria-haspopup="dialog"
@@ -374,7 +375,7 @@ export function ShellApp() {
           projectId={project?.id} seed={seed} failed={scopeError} shell/> :
         proactive ? <Suspense fallback={<main className="pane mainpane empty" role="status">正在打开主动工作…</main>}>
           <ProactiveWork key={discoveryScope} route={route} discovery={discovery} ready={scopeReady}
-            specialProjects={exploreProjects} intakeProjects={intakeProjects} intakePath={intakePath}
+            specialProjects={exploreProjects} checkProjects={checkProjects} intakeProjects={intakeProjects} intakePath={intakePath}
             onHire={openWizard} refresh={() => void refreshOverview()} overview={overview} refreshChats={refreshChats}
             onDraft={overview?.personalAgent ? draft => {
               setHandoff({ scope: discoveryScope, draft });

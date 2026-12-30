@@ -1,5 +1,6 @@
 import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { operationsMetrics } from './operations-metrics';
+import { WebChecks } from './web-check/service';
 import { DesktopPilot } from './desktop/pilot';
 import { StudioDriver, StudioConfig } from './desktop/studio';
 import { StudioReviewer } from './desktop/reviewer';
@@ -80,6 +81,7 @@ export interface OpenOptions {
   authToken?: string;
   runtime?: AgentRuntime;
   chatRuntime?: ChatRuntime;
+  webCheckImage?: string;
   desktop?: { config: StudioConfig; model: DshModelConfig };
   repositories?: RepositoryOptions;
   githubConnectorOwner?: ProjectOwnerClaim;
@@ -154,6 +156,13 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       || !(opts.runtime instanceof DshCodingRuntime) || process.platform !== 'darwin' || process.arch !== 'arm64')) {
     throw new Error('Studio 桌面试点需要已授权的本机回环服务、真实 DSH 和独立的 Mac 测试环境');
   }
+  if (opts.webCheckImage && (!(opts.runtime instanceof DshCodingRuntime) || opts.trustProxyUser ||
+      !opts.p1 && (!opts.loopbackOnly || !opts.authToken || opts.authToken.length < MIN_SERVICE_TOKEN_LENGTH))) {
+    throw new Error('Web 走查需要真实 DSH 和企业登录或已授权的隔离回环服务');
+  }
+  const browserPods = opts.webCheckImage && podSandboxFromEnv({ ...process.env, STARMATE_K8S_SANDBOX_IMAGE: opts.webCheckImage },
+    { startupTimeoutMs: 180000 });
+  if (opts.webCheckImage && !browserPods) throw new Error('Web 走查需要完整的隔离沙箱配置');
   const enrollGithubConnector = opts.githubConnectorAutoEnroll !== false;
   if ((enrollGithubConnector && Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner)) ||
       (opts.githubConnectorOwner && !opts.p1)) {
@@ -429,8 +438,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     unlock();
     throw new Error('对话库迁移或任务卡恢复失败，请检查数据库版本和配对备份', { cause: error });
   }
+  const webChecks = browserPods && opts.webCheckImage && !p1?.preview
+    ? new WebChecks(cp, dataDir, browserPods, opts.webCheckImage, Boolean(p1)) : undefined;
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
     desktop,
+    webChecks,
     readiness,
     kstaff: reporting,
     operationsMetrics: days => operationsMetrics(db, chatDb, days),
@@ -553,6 +565,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       const wpsStopped = bridge?.stop();
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
       desktop?.close();
+      await webChecks?.close();
       await scheduler.stop();
       await goals?.close();
       await Promise.all([reporting?.stop(), ...Array.from(intake.values(), agent => agent.close())]);

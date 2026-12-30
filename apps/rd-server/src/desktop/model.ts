@@ -23,8 +23,9 @@ export const desktopFetch: typeof fetch = async (url, init) => {
 };
 
 // Hash the original bytes. An ID without a terminal event is not a receipt.
-export function recordStream(response: Response, payload: string, model: string, save: (r: DesktopReceipt) => void) {
+export function recordStream(response: Response, payload: string, model: string, save: (r: DesktopReceipt, usage?: { input: number; output: number }) => void) {
   if (!response.ok || !response.body) return response;
+  let usage: { input: number; output: number } | undefined;
   const hash = createHash('sha256');
   const decoder = new TextDecoder();
   let pending = '', requestId: string | undefined, finished = false;
@@ -35,6 +36,9 @@ export function recordStream(response: Response, payload: string, model: string,
     if (!data) return;
     const event = JSON.parse(data);
     requireDesktop(!event.error, '模型事件返回错误');
+    if (Number.isSafeInteger(event.usage?.prompt_tokens) && Number.isSafeInteger(event.usage?.completion_tokens)) {
+      usage = { input: event.usage.prompt_tokens, output: event.usage.completion_tokens };
+    }
     if (event.id && event.model) {
       requireDesktop(event.model === model && typeof event.id === 'string' && /^[\w./:-]{1,150}$/.test(event.id)
         && (!requestId || requestId === event.id), '服务返回的请求编号或模型与试点不一致');
@@ -55,7 +59,9 @@ export function recordStream(response: Response, payload: string, model: string,
     flush() {
       observe(pending + decoder.decode());
       requireDesktop(requestId && finished, '缺少模型服务请求编号或结束事件');
-      save({ requestId, at: now(), model, request: digest(payload), response: 'sha256:' + hash.digest('hex') });
+      const record = { requestId, at: now(), model, request: digest(payload), response: 'sha256:' + hash.digest('hex') };
+      if (usage) save(record, usage);
+      else save(record);
     },
   }));
   return new Response(body, { status: response.status, headers: response.headers });

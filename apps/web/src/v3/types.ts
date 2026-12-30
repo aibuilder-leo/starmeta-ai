@@ -224,6 +224,7 @@ export interface Overview extends PersonalAvailability {
   dispatchableProjectIds?: string[];
   manageableProjectIds?: string[];
   explorationProjectIds?: string[];
+  webCheckProjectIds?: string[];
   goals?: true;
   intakeProjectIds?: string[];
   projectRegistration?: { wpsConnector?:boolean; allowed: boolean; issuer: string; selfService?: PersonalRepositoryPolicy };

@@ -1,3 +1,5 @@
+import { git } from './git';
+import { hasRoom } from './control-plane/sandbox-budget';
 import type { DesktopPilot } from './desktop/pilot';
 import type { ReadOnlyRounds } from './chat/discussion';
 import { skillReview, decideSkill } from './control-plane/private-skills';
@@ -315,7 +317,24 @@ export class ControlPlane {
     return overview.listEnvironments(this.deps);
   }
 
-  async explorationScope(projectId: string, employeeId: string, enterprise: boolean, mode: 'project'|'global' = 'project') {
+  async webCheckHead(projectId: string, employeeId: string) {
+    const project = this.store.mustProject(projectId);
+    authority.assertP1DiscoveryRead(this.deps, project, employeeId);
+    const settings = JSON.parse(project.settings_json);
+    const origin = git(project.repo_path, ['remote', 'get-url', 'origin'], this.deps.workspace.dataDir).stdout.trim();
+    const repositories = this.deps.repositoryConnections;
+    if (settings.codeHostKind !== 'github' && !/github\.com[:/]/i.test(origin) &&
+        !repositories?.connection(projectId)?.remote.includes('github.com/')) return;
+    if (!repositories) throw Error('github_head_unavailable');
+    return repositories.analysisHead(project);
+  }
+
+  webCheckCapacity(projectId: string) {
+    return hasRoom(this.deps, projectId, undefined, true);
+  }
+
+  async explorationScope(projectId: string, employeeId: string, enterprise: boolean, mode: 'project'|'global' = 'project',
+    extra: readonly AgentCapability[] = []) {
     const project = this.store.mustProject(projectId);
     if (enterprise && mode==='global') authority.assertP1DiscoveryRead(this.deps,project,employeeId);
     else if (enterprise) authority.assertP1StartEnvironment(this.deps, project);
@@ -325,7 +344,7 @@ export class ControlPlane {
     const env = environment(this.deps);
     if (!bound || !compiled || compiled.manifest.bundleHash !== bound.files_sha256 ||
       compiled.manifest.employeeId !== employee.id || compiled.manifest.revisionId !== employee.active_revision_id ||
-      !(['read_code', 'submit_report'] as const).every(cap => env.capabilities.includes(cap) && compiled.template.capabilityCeiling.includes(cap)))
+      !(['read_code', 'submit_report', ...extra] as const).every(cap => env.capabilities.includes(cap) && compiled.template.capabilityCeiling.includes(cap)))
       throw new Error('exploration_scope_unavailable');
     return [...env.protectedPaths, ...JSON.parse(project.protected_paths_json) as string[]];
   }

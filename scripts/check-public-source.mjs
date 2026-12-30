@@ -36,6 +36,7 @@ const publicFiles = new Set([
   'deploy/galaxy/credentials.mjs', 'deploy/galaxy/probe.mjs', 'deploy/galaxy/snapshot.mjs', 'deploy/galaxy/verify.mjs',
   'deploy/helm/permit-renewer/Chart.yaml', 'deploy/helm/permit-renewer/values.yaml',
   'deploy/helm/permit-renewer/templates/renewer.yaml',
+  'deploy/web-check/Dockerfile', 'deploy/web-check/preview.mjs', 'deploy/web-check/browser.mjs',
   'deploy/sandbox/Dockerfile', 'deploy/sandbox/workspace-tool.mjs', 'deploy/github-public-connector.mjs',
   'scripts/dev.mjs', 'scripts/check-public-source.mjs', 'scripts/check-public-source.test.mjs',
   // Retain previous DSH patch paths for history checks.
