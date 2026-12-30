@@ -149,12 +149,22 @@ export function allowedPath(path: WebPath, controls: WebControl[]) {
   });
 }
 
-export async function mapPaths(ask: Ask, controls: WebControl[], labels: string, titles: string, observations: WebScene[] = []) {
+export async function mapPaths(ask: Ask, controls: WebControl[], labels: string, titles: string,
+  observations: WebScene[] = [], announce?: (message: string) => void) {
   const scenes = observations.map(({ via, title, labels, next }) => ({ via, title, labels,
     next: next?.map(({ key, frame }) => ({ key, action: frame.action, observed: frame.state })) }));
   const aliases = new Set(observations.flatMap(s => s.aliases ?? []));
   const distinct = controls.filter(c => !c.blocked && !aliases.has(c.key));
-  const answer = await ask('map', guide, { controls: distinct, labels, titles, scenes }, mapping);
+  const evidence = { controls: distinct, labels, titles, scenes };
+  let answer = await ask('map', guide, evidence, mapping);
+  // An empty navigation graph says nothing about controls that update the current page.
+  // Reconsider an empty proposal once, never a failed request or a rejected action.
+  if (!answer.routes.length && !scenes.length &&
+    distinct.some(c => !c.after && c.role === 'button' && !c.unnamed && !c.readOnly && !c.disclosure) &&
+    distinct.some(c => !c.after && ['textbox', 'spinbutton', 'status'].includes(c.role))) {
+    announce?.('首轮没有找到路径，正在用同一份实拍记录复核页内操作。');
+    answer = await ask('map', guide + '\n首屏 controls 来自实际浏览器。scenes 为空仅表示没有观察到导航后的新页面。请独立核对当前页内能直接操作的按钮与可读结果区。仅在能根据控件语义独立推导预期时，用实际按键和输入组织路径，检查操作后的结果。仅回显输入不算结果。无法安全验证时仍返回空数组。', evidence, mapping);
+  }
   const routes: WebRoute[] = [];
   for (const row of answer.routes) {
     const path = WebPath.safeParse(row);
