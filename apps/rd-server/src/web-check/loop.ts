@@ -19,7 +19,7 @@ export function variation(route: WebRoute, salt: string, controls: WebControl[] 
   }
   // Only vary inputs with a known oracle. Derived values (e.g. a calculation)
   // cannot be reused with arbitrary new inputs.
-  if (!swaps.size || route.expect.some(([, rule]) => ['text', 'absent', 'content'].includes(rule))) return;
+  if (!swaps.size || route.expect.some(([, rule]) => ['text', 'absent', 'content', 'results'].includes(rule))) return;
   return { ...route, variant: true,
     actions: route.actions.map(([key, op, v]) => [key, op, op === 'fill' ? swaps.get(key) ?? v : v]),
     expect: route.expect.map(([key, rule, v]) => [key, rule, rule === 'value' ? swaps.get(key) ?? v : v]) };

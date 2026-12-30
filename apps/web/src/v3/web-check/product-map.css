@@ -182,6 +182,9 @@
 .wc-scope { border: 1px solid var(--wc-line); border-radius: 12px; background: var(--wc-bg); padding: 12px 15px; margin: 12px 0; }
 .wc-scope p { margin-top: 5px; }
 .wc-scope summary { cursor: pointer; color: var(--wc-blue); }
+.wc-coverage summary span { display: inline-block; margin-left: 12px; color: var(--wc-hint); }
+.wc-coverage .wc-row { margin-top: 9px; gap: 8px; }
+.wc-coverage .wc-row span:first-of-type { flex: 1 1 190px; min-width: 0; overflow-wrap: anywhere; }
 .wc-scope img { max-width: 100%; margin-top: 12px; }
 
 .wc-source { margin: 15px 0; }

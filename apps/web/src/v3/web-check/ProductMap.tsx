@@ -6,13 +6,19 @@ import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { endpoint, Playback, Receipts, rules, short, Shot, statuses, stepLabels } from './Evidence';
 import { SourcePaths } from './SourcePaths';
 import { PathGraph } from './PathGraph';
-import { pathItems, states, type Item } from './path-items';
+import { coverage, pathItems, states, type Item } from './path-items';
 import './product-map.css';
 
 export function ProductMap({ project }: { project: { id: string; name: string } }) {
   const path = endpoint(project.id);
   const [view, update] = useState<WebCheckView>();
-  const [historyId, history] = useState('');
+  const [record, selectRecord] = useState({ id: '', route: '' });
+  const historyId = record.id;
+  const history = (id: string, route = '') => {
+    if (id === historyId) return;
+    update(undefined);
+    selectRecord({ id, route });
+  };
   const [retry, refresh] = useState(0);
   const [error, alert] = useState('');
   const [pending, submit] = useState(false);
@@ -36,6 +42,8 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
   const recorded = map?.sha ?? run?.sha;
   const stale = view?.sha && recorded && view.sha !== recorded;
   const actor = view?.employees.find(e => e.id === (employee || run?.employeeId)) ?? view?.employees[0];
+  const totals = view && run && map && !auxiliary && !historyId && view.sha === map.sha
+    ? coverage(map, run, view.history) : [];
   const items = survey ? pathItems(survey, run, map) : [];
   const primary = (item: Item) => map ? !!item.route : !item.restricted;
   const query = filter.trim().toLowerCase();
@@ -69,7 +77,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
       }).catch(e => { if (!controller.signal.aborted) { update(undefined); alert(e.message); } });
     return () => { controller.abort(); clearTimeout(timer); };
   }, [path, historyId, retry, pending]);
-  useEffect(() => { select([]); play(undefined); pick(''); search(''); setState(''); allow(false); track(false); open(undefined); }, [identifier, historyId]);
+  useEffect(() => { select([]); play(undefined); pick(record.route); search(''); setState(''); allow(false); track(false); open(undefined); }, [identifier, record]);
 
   const apply = async (action: 'discover' | 'run' | 'stop' | 'unfollow') => {
     if (pending || !view) return;
@@ -115,6 +123,20 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
     {run && <div className="wc-bar" role="status">{run.triggeredBy && <span>变更触发</span>}<b data-state={auxiliary ? 'restricted' : run.status}>{auxiliary ? '历史辅助页面' : statuses[run.status]}</b>
       {auxiliary ? '该记录仅涉及文档、宣传页或示例，不能代表产品功能。请重新建图。' : run.message}
       <code title={run.sha}>基线 {short(run.sha)}</code>{view?.sha && view.sha !== run.sha && <span>历史提交</span>}</div>}
+    {totals.some(t => t.run.id !== run?.id) && <details className="wc-scope wc-coverage" key={run?.id}>
+      <summary><strong>同版累计通过 {totals.filter(t => t.passed).length} / {map?.routes.length}</strong>
+        {run?.status === 'passed' && <span>本次通过 {totals.filter(t => t.run.id === run.id && t.passed).length} 条</span>}
+        <span>按路径查看记录</span>
+      </summary>
+      <p>统计最近 8 条记录内同一提交、地图和环境的走查。每条路径以最近一次为准。下方地图仅显示本次结果。</p>
+      {totals.map(({ route, run: batch, passed }) => <div key={route.id} className="wc-row">
+        <code>{route.id.toUpperCase()}</code><span>{route.title}</span>
+        <b data-state={passed ? 'pass' : batch.status}>{passed ? '通过' : batch.status === 'passed' ? '未核实' : statuses[batch.status]}</b>
+        <span>{new Date(batch.startedAt).toLocaleTimeString('zh-CN', { hour12: false })}</span>
+        {batch.id === run?.id ? <span>本次</span> : <button className="wc-link" aria-label={'查看 ' + route.id.toUpperCase() + ' 的走查记录'}
+          onClick={() => history(batch.id, route.id)}>查看记录</button>}
+      </div>)}
+    </details>}
     {stale && <p className="wc-bar">这是旧版地图，请只参考与当前提交一致的实测结果。如果页面入口有变化，请重新建图。</p>}
     {survey?.site && <div className="wc-scope">
       <strong>本次仅走查 Web 子页面</strong> <code>{survey.site.entry}</code>

@@ -14,6 +14,23 @@ function group(route: WebRoute, survey: WebSurvey) {
     controls.find(c => c.role === 'textbox')?.name || (controls[0]?.role === 'link' ? '页面导航' : '交互入口');
 }
 
+// Keep the graph tied to the selected run. Only the summary combines
+// batches, and the newest attempt supersedes earlier passes for that route.
+export function coverage(map: WebMap, current: WebRun, history: WebRun[]) {
+  if (!current.worker || !current.scope.length || current.sha !== map.sha) return [];
+  const batches = [current, ...history].filter(r => r.projectId === map.projectId &&
+    r.mapRevision === map.revision && r.sha === map.sha && r.environment === current.environment &&
+    r.worker === current.worker && r.source === current.source);
+  return map.routes.flatMap(route => {
+    const run = batches.find(r => r.scope.includes(route.id));
+    if (!run) return [];
+    const passed = run.status === 'passed' && !run.candidates.length && run.passes.some(p =>
+      p.phase === 'walk' && p.sha === map.sha && p.walks.some(w => !w.variant &&
+        w.route === route.id && w.outcome === 'pass'));
+    return [{ route, run, passed }];
+  });
+}
+
 export function pathItems(survey: WebSurvey, run?: WebRun, map?: WebMap): Item[] {
   const entry = { at: run?.passes.find(p => p.phase === 'discover')?.startedAt ?? map?.at ?? run?.startedAt ?? '',
     action: '打开隔离预览', image: survey.entry, observations: [] };

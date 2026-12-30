@@ -17,12 +17,15 @@ export const WebSite = z.strictObject({ entry: WebIndex, unbuilt: z.array(WebInd
 export type WebSite = z.infer<typeof WebSite>;
 export const WebControl = z.strictObject({
   after: key.optional(), maxLength: z.int().min(1).max(240).optional(),
+  disclosure: z.literal(true).optional(),
   listTab: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(),
   section: z.strictObject({ id: z.string().regex(/^[a-zA-Z][\w-]{0,63}$/), title: label }).optional(),
   key, role: z.enum(['button', 'link', 'tab', 'textbox', 'combobox', 'checkbox', 'radio', 'switch', 'spinbutton', 'searchbox', 'status']),
   name: label, unnamed: z.literal(true).optional(), byValue: z.literal(true).optional(), liveId: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(), readOnly: z.literal(true).optional(), group: label.optional(), pressed: z.boolean().optional(), selected: label.optional(), options: z.array(label).max(32).optional(), blocked: z.boolean(),
 }).refine(c => !c.section || c.role === 'link' && !c.blocked && !c.unnamed, '只有可用链接才能绑定页面段落')
   .refine(c => !c.maxLength || ['textbox', 'searchbox'].includes(c.role), '输入长度上限仅适用于文本框')
+  .refine(c => !c.disclosure || c.role === 'button' && !c.unnamed && !c.byValue && c.pressed === undefined,
+    '展开控件必须绑定可见的分组名称')
   .refine(c => !c.listTab || c.role === 'tab' && !c.unnamed && c.pressed === undefined, '列表导航只能绑定具名页签，选中状态不可推断')
   .refine(c => !c.byValue || (c.role === 'button' && !c.unnamed && /^\p{L}[\p{L}_-]{0,19}$|^[\p{Sm}*/%.-]$/u.test(c.name)), '仅限短按钮标识')
   .refine(c => !c.liveId || (c.role === 'status' && c.readOnly && !c.unnamed), '动态内容仅用于读取结果');
@@ -31,7 +34,9 @@ export type WebControl = z.infer<typeof WebControl>;
 // References are resolved against the observed controls, never CSS, JS or a URL.
 export const WebAction = z.tuple([key, z.enum(['click', 'fill', 'select', 'enter']), value]);
 export const WebExpectation = z.tuple([z.union([key, z.literal('page')]),
-  z.enum(['text', 'absent', 'content', 'value', 'pressed', 'selected', 'checked', 'visible', 'section']), value]);
+  z.enum(['text', 'absent', 'content', 'value', 'pressed', 'selected', 'checked', 'visible', 'section', 'results']), value])
+  .refine(([target, rule, expected]) => rule !== 'results' || target === 'page' && ['减少且非空', '无匹配项', '恢复初始数量'].includes(expected),
+    '结果数量只能在页面级比较');
 export const WebPath = z.strictObject({
   area: z.string().trim().min(1).max(30).optional(), title: label, goal: label, actions: z.array(WebAction).min(1).max(10),
   expect: z.array(WebExpectation).min(1).max(6),
