@@ -90,6 +90,9 @@ export const GroupMessage = z.strictObject({
   replyTo: id.nullable(), state: z.enum(['posted','running','failed']), createdAt: z.string(),
 });
 export const MeetingInput = z.strictObject({ requestId: id, projectId: id, title: z.string().trim().min(1).max(100), text: z.string().trim().min(1).max(32000) });
+export const MeetingStatusQuery = MeetingInput.pick({ projectId: true, requestId: true });
+export const MeetingPending = z.strictObject({ state: z.literal('pending'), requestId: id });
+export type MeetingPending = z.infer<typeof MeetingPending>;
 export const MeetingListQuery = z.strictObject({ projectId: id, noteId: z.uuid().optional() });
 const bullets = z.array(z.string().trim().min(1).max(500)).max(16);
 export const MeetingSummary = z.strictObject({ discussion: bullets, decisions: bullets, todos: bullets, candidates: bullets });

@@ -235,7 +235,7 @@ export class WpsGroupBridge {
     if (!wpsGroupProgress(input.text)) return {privateText:'请说明要「查看进度」「补充验收条件」还是「另开任务」。未新建任务。'};
     const proposal=this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE work_id=?',work.id);
     const version=task && task.delivery_version>0 ? `，交付版本 v${task.delivery_version}` : '';
-    const status=task ? `工作项 ${number} ${progressLabels[task.state]}${version}。打开星伴工作台可看详情。` :
+    const status=task ? `工作项 ${number} ${progressLabels[task.state]}${version}。详情在星伴工作台。` :
       proposal?.state==='cancelled' ? '草稿已取消，任务没启动。' :
       !proposal || proposal.expires_at<=Date.now() ? '草稿已过期，任务还没开始。' :
       '任务还没开始。请发起人在私聊里确认草稿。';

@@ -105,13 +105,13 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
     {view?.reason && <div className="wc-bar" role="status">{view.reason}
       <button disabled={pending} onClick={() => { update(undefined); refresh(i => i + 1); }}>重新检查</button></div>}
     {view?.follow && !historyId && <div className="wc-bar" role="status">
-      <b>变更复查中</b> 仅只读 · 还可复查 {view.follow.remaining} 个新提交 ·
+      <b>变更复查中</b> 只读 · 还可复查 {view.follow.remaining} 个新提交 ·
       {new Date(view.follow.until).toLocaleTimeString('zh-CN')} 到期
       <button disabled={pending} onClick={() => void apply('unfollow')}>关闭变更复查</button>
     </div>}
     {run && <div className="wc-bar" role="status">{run.triggeredBy && <span>变更触发</span>}<b data-state={run.status}>{statuses[run.status]}</b>{run.message}
       <code title={run.sha}>基线 {short(run.sha)}</code>{view?.sha && view.sha !== run.sha && <span>历史提交</span>}</div>}
-    {stale && <p className="wc-bar">地图来自较早版本。仅使用与当前提交一致的实测结果，入口变化时请重新建图。</p>}
+    {stale && <p className="wc-bar">这是旧版地图，请只参考与当前提交一致的实测结果。如果页面入口有变化，请重新建图。</p>}
     {survey?.site && <div className="wc-scope">
       <strong>本次仅走查 Web 子页面</strong> <code>{survey.site.entry}</code>
       <p>{survey.site.template && '页面含未替换的模板字段。'}{survey.site.unbuilt.length > 0 && <>还有页面需要构建或缺少离线脚本，本次未覆盖 {survey.site.unbuilt.join('、')}。</>}未启动原生客户端。</p>
@@ -205,7 +205,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
             <label><input type="checkbox" checked={follow} onChange={e => track(e.target.checked)}/>
               检测到更新时只读复查所选路径，每 5 分钟检查一次，1 小时内最多 3 个新提交</label>
             <p>每次运行最多 30 分钟、18 次模型调用。新计划、退出登录或撤销授权将停止复查。</p>
-            <p>独立验收使用新沙箱与全新模型会话。审查、合入与部署另行操作。</p>
+            <p>验收会换一个独立环境和全新会话，重新打开页面操作。验收通过后仍需人工审查，不会自动合入或部署。</p>
           </>}
           <div className="wc-flex"><button onClick={() => open(undefined)}>取消</button>
             <button className="wc-primary" disabled={!enabled} onClick={() => void apply(sheet === 'run' ? 'run' : 'discover')}>

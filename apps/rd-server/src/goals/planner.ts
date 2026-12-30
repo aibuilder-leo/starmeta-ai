@@ -6,6 +6,7 @@ import { assertPersonalTextSafe } from '../personal/discovery';
 export type PlanningRounds = Pick<ReadOnlyRounds,'run'|'simulated'>;
 const response = z.strictObject({title:z.string(),approach:z.string(),steps:z.array(GoalStep).min(1).max(4)});
 const prompt = [
+  'approach 先说推荐怎么做和理由。把依赖放到对应步骤，check 写接手人能直接核对的结果。不要重复目标或给步骤起口号式标题。',
   '为一个确认前的研发目标制定里程碑，只输出 JSON，字段 title、approach、steps。用中文。',
   'title 至多 80 字，approach 至多 500 字，说明优先级、依赖和风险。每个步骤为 {kind,title,instruction,check}。',
   '步骤标题至多 80 字，instruction 至多 700 字，check 至多 200 字且可验证。最多四步，按依赖先后排列，避免重复。',

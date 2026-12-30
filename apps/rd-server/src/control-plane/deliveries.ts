@@ -17,6 +17,7 @@ import {
 import type { PublishRequest, PublishResult } from '../publisher';
 import { reviewSubject } from '../intake/ezone-publisher';
 import { codeHostProjectRef } from '../review-target';
+import type { ProjectSystemRow } from '../v3-store';
 import type { EvidenceRow, NodeRow, PlanRow, RunRow, TaskRow } from '../store';
 import { verifyInProject } from './sandbox-budget';
 import { describeSandboxVerifyRunner } from '../command-runners';
@@ -406,15 +407,13 @@ export async function verifyReport(deps: ControlPlaneDeps, task: TaskRow, plan: 
     deps.store.resolveHuman(task.id, 'review');
     const done = transitionTask('review', 'review', 'mark_done', task.autonomy_policy);
     deps.store.systemPatch(task.id, { state: done.state, wait_reason: done.waitReason });
-    deps.store.event({ taskId: task.id, runId: null, type: 'review.published',
-      payload: { iid: target.iid, comments, summary: `已以员工账号发出 ${comments} 条评审意见` } });
-    deps.store.audit('review.published', `评审意见已发到 MR !${target.iid}`, { taskId: task.id });
+    recordReviewPublication(deps, task.id, target.iid, comments, evidence.id, false);
     deps.lifecycle.onSessionSettled(task.id);
     return;
   }
   deps.store.systemPatch(task.id, { state: 'review', wait_reason: 'review', delivery_version: deliveryVersion, failure_json: null });
   deps.store.openHuman(task.id, 'review', { title: '审查报告待验收', evidenceId: evidence.id });
-  deps.store.event({ taskId: task.id, runId: deps.store.openRun(task.id).id, type: 'request.opened', payload: { type: 'review', evidenceId: evidence.id, summary: '报告证据完整性通过，语义结论待验收' } });
+  deps.store.event({ taskId: task.id, runId: deps.store.openRun(task.id).id, type: 'request.opened', payload: { type: 'review', evidenceId: evidence.id, summary: '已核对报告引用的文件和行号。请判断评审意见是否成立。' } });
 }
 
 /**
@@ -425,7 +424,7 @@ async function verifyReviewPlatform(deps: ControlPlaneDeps, task: TaskRow): Prom
   const project = shared.projectSnapshot(deps, task);
   const commands = JSON.parse(project.commands_json) as ProjectCommand[];
   if (!commands.some((command) => command.kind === 'test')) {
-    return { tests: [], checks: [{ text: '平台验证', result: 'unverified', basis: '项目未配置验证命令；评审结论只基于只读代码证据' }] };
+    return { tests: [], checks: [{ text: '平台验证', result: 'unverified', basis: '项目没配置验证命令。这次只检查了代码。' }] };
   }
   const provider = deps.sandboxProvider?.verificationProvider ?? deps.sandboxProvider;
   if (!provider) throw new RdError(ErrorCodes.not_ready, '验证沙箱提供方不可用，评审不能验证', { reason: 'sandbox_provider_not_configured' });
@@ -459,11 +458,24 @@ async function verifyReviewPlatform(deps: ControlPlaneDeps, task: TaskRow): Prom
   return {
     tests: result.tests,
     checks: [{
-      text: '平台在独立验证沙箱对 MR 头提交运行项目验证命令',
+      text: '在独立环境检查本次提交',
       result: tests.some((test) => test.status === 'fail') ? 'fail' : testsPassed ? 'pass' : 'unverified',
-      basis: '命令结果只证明执行过的检查；评审语义结论仍需人工验收',
+      basis: '这里只列出实际运行的检查。评审结论还需要人工确认。',
     }, ...result.checks],
   };
+}
+
+function recordReviewPublication(deps: ControlPlaneDeps, taskId: string, iid: number, comments: number, evidenceId: string | null, reconciled: boolean) {
+  const mode = deps.codeHost?.mode;
+  const remote = mode === 'github' || mode === 'gitlab';
+  const summary = !comments ? '评审完成，没有需要发布的意见。'
+    : !remote ? '模拟发送了 ' + comments + ' 条评审意见。'
+    : reconciled ? '已核对远端记录，' + comments + ' 条评审意见都已发出。'
+    : '员工已发出 ' + comments + ' 条评审意见。';
+  // A versioned publication must mean at least one comment reached a real code host.
+  deps.store.event({ taskId, runId: null, type: 'review.published',
+    payload: { iid, comments, summary, ...(remote && comments > 0 && evidenceId ? { evidenceId } : {}) } });
+  deps.store.audit('review.published', (mode === 'github' ? 'PR #' : 'MR !') + iid + ' ' + summary, { taskId });
 }
 
 /**
@@ -493,9 +505,8 @@ async function publishReviewComments(deps: ControlPlaneDeps, task: TaskRow, targ
 }
 
 /** 分析工作项的必需系统：项目下全部 monitor / log 记录 + 告警来源的 systemId（技术方案 7.3 第 1 条）。 */
-function requiredSystemIds(deps: ControlPlaneDeps, task: TaskRow): string[] {
-  const project = deps.store.mustProject(task.project_id);
-  const ids = deps.store.v3.systemsForProject(project.id)
+function requiredSystemIds(systems: ProjectSystemRow[], task: TaskRow): string[] {
+  const ids = systems
     .filter((system) => system.kind === 'monitor' || system.kind === 'log').map((system) => system.id);
   const target = task.target_json ? JSON.parse(task.target_json) as WorkTarget : null;
   if (target?.type === 'alert' && target.systemId && !ids.includes(target.systemId)) ids.push(target.systemId);
@@ -515,7 +526,8 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
   const report = parsed.data;
   deps.store.systemPatch(task.id, { checkpoint: 'execute' });
   const codeOnly = task.analysis_mode === 'code_only';
-  const requiredSystems = codeOnly ? [] : requiredSystemIds(deps, task);
+  const systems = codeOnly ? [] : deps.store.v3.systemsForProject(deps.store.mustProject(task.project_id).id);
+  const requiredSystems = codeOnly ? [] : requiredSystemIds(systems, task);
   if (!codeOnly && requiredSystems.length === 0) throw new AnalysisReportFailure('validation', '项目没有登记监控 / 日志系统，没有可分析的必需系统');
   const observations = deps.observations.successfulObservationIds(task.id);
   const changes = deps.recentChangeRefs.get(task.id) ?? new Set<string>();
@@ -550,7 +562,7 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
   const path = join(directory, 'analysis.json');
   const serialized = JSON.stringify(platformReport, null, 2);
   writeFileSync(path, serialized, { mode: 0o600 });
-  writeFileSync(join(directory, 'analysis.md'), renderAnalysisReport(platformReport), { mode: 0o600 });
+  writeFileSync(join(directory, 'analysis.md'), renderAnalysisReport(platformReport, systems), { mode: 0o600 });
   deps.store.putArtifact({ taskId: task.id, evidenceId: evidence.id, deliveryVersion, kind: 'report', path, sha256: contentHash(serialized), baseSha: task.base_sha!, data: platformReport });
   deps.store.finishAttempt(attemptId, 'exited', 'analysis_report_integrity_pass');
   deps.store.patchNode(nodeId, { status: 'succeeded', ended_at: new Date().toISOString() });
@@ -560,7 +572,7 @@ async function verifyAnalysisReport(deps: ControlPlaneDeps, task: TaskRow, plan:
   deps.store.releaseSlot(task.id);
   deps.store.systemPatch(task.id, { state: 'review', wait_reason: 'review', delivery_version: deliveryVersion, failure_json: null });
   deps.store.openHuman(task.id, 'review', { title: '分析报告待验收', evidenceId: evidence.id });
-  deps.store.event({ taskId: task.id, runId: deps.store.openRun(task.id).id, type: 'request.opened', payload: { type: 'review', evidenceId: evidence.id, summary: '分析报告引用与可信度通过平台校验，结论待验收' } });
+  deps.store.event({ taskId: task.id, runId: deps.store.openRun(task.id).id, type: 'request.opened', payload: { type: 'review', evidenceId: evidence.id, summary: '已核对分析报告的引用。请根据这些记录判断结论是否成立。' } });
 }
 
 /** The exact publish request and live fence used by both `reconcilePublish` and the R2 reconcile path. */
@@ -579,7 +591,7 @@ export function buildPublishRequest(deps: ControlPlaneDeps, task: TaskRow, plan:
     const prior = deps.store.artifacts(fresh.id).find(a => a.kind === 'coding_delivery' && a.delivery_version === evidence.delivery_version - 1);
     const mr = prior && JSON.parse(prior.data_json).mr as PublishResult | null;
     if (!prior || !mr || typeof mr.url !== 'string' || !mr.url || !mr.iid || mr.sha !== prior.sha256) {
-      throw new RdError(ErrorCodes.conflict, '找不到上一交付版本的冻结评审记录');
+      throw new RdError(ErrorCodes.conflict, '找不到上一版的评审记录，请先核对上次提交。');
     }
     previousReview = { iid: mr.iid, url: mr.url, sha: mr.sha };
   }
@@ -822,9 +834,7 @@ async function runReviewReconcile(deps: ControlPlaneDeps, task: TaskRow, reason:
     deps.store.systemPatch(current.id, { state: 'review', wait_reason: 'review', delivery_version: deliveryVersion, failure_json: null });
     const done = transitionTask('review', 'review', 'mark_done', current.autonomy_policy);
     deps.store.systemPatch(current.id, { state: done.state, wait_reason: done.waitReason });
-    deps.store.event({ taskId: current.id, runId: null, type: 'review.published',
-      payload: { iid: target.iid, comments: notes.length, summary: '评审意见已回读补齐' } });
-    deps.store.audit('review.published', `评审意见已补发到 MR !${target.iid}`, { taskId: current.id });
+    recordReviewPublication(deps, current.id, target.iid, notes.length, reportArtifact.evidence_id, true);
     deps.lifecycle.onSessionSettled(current.id);
   });
   return 'published';

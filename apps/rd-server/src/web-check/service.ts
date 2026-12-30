@@ -45,7 +45,7 @@ export class WebChecks {
     if (run.success && run.data.status === 'running') {
       run.data.status = 'blocked';
       run.data.endedAt = now();
-      run.data.message = '服务重启中断，保留已完成的证据，不自动重试';
+      run.data.message = '服务重启中断了检查。之前的记录还在，请重新发起检查。';
       for (const candidate of run.data.candidates) if (candidate.status === 'checking') candidate.status = 'blocked';
       this.store.setSetting(key, run.data);
     }
@@ -248,7 +248,7 @@ export class WebChecks {
     const run = WebRun.parse({ source: position.source, triggeredBy: trigger?.run.id, worker: this.image.split('@')[1],
       actor: operator(owner), projectId, employeeId, employeeRevision: granted.revision,
       environment: granted.environment, mapRevision: map?.revision, scope: body.action === 'run' ? body.scope : [], sha,
-      id: randomUUID(), requestId: body.requestId, repair, startedAt: now(), status: 'running', message: '核对授权和执行环境',
+      id: randomUUID(), requestId: body.requestId, repair, startedAt: now(), status: 'running', message: '正在检查授权和运行环境。',
       calls: [], passes: [], candidates: [] });
     const job: Job = { position, owner, key, controller: new AbortController(), run };
     this.store.atomic(() => {
@@ -333,12 +333,12 @@ export class WebChecks {
           message => { if (run.status === 'running') announce(message); else run.message = message; }, save);
         await check(true);
       } else {
-        announce('正在隔离浏览器中打开入口、探索导航和子页面');
+        announce('正在独立环境打开预览，查找可用的按钮、输入框和子页面。');
         const { controls, scenes, labels, pass } = await execute('discover', run.sha, []);
         run.survey = WebSurvey.parse({ entry: pass.entry, controls, scenes, hints: preview.hints,
           preview: preview.preview, site: preview.site, entryPath: preview.entryPath, sources: preview.sources });
         requireWeb(controls.some(c => !c.blocked && !c.readOnly), '没有可安全操作的入口，请核对测试身份或预览');
-        announce(`已实拍入口和 ${scenes.length} 个页面状态，模型正在从实拍与测试归纳用户路径`);
+        announce(`已实拍入口和 ${scenes.length} 个页面状态，正在结合已有测试整理常用操作。`);
         const routes = await mapPaths(ask, controls, labels, 'titles' in preview ? preview.titles : '', scenes);
         // Preview only in the isolated, write-blocked browser. A sample can never
         // serve as the baseline or the independent verdict of a confirmed run.
@@ -359,12 +359,12 @@ export class WebChecks {
         delete run.survey;
         run.status = 'draft';
         const captured = samples.filter(w => w.outcome !== 'blocked').length;
-        run.message = `已实拍 ${captured} / ${routes.length} 条候选路径。确认预期后可发起独立走查`;
+        run.message = `已实拍 ${captured} / ${routes.length} 条候选路径。请选出要检查的路径，核对预期结果。`;
       }
     } catch (error) {
       run.status = controller.signal.aborted ? 'stopped' : 'blocked';
-      run.message = controller.signal.aborted ? '已停止或授权撤回' : timeout.aborted ? '达到运行时限' :
-        error instanceof WebBlocked ? error.message : '环境、权限或执行回执异常，已停止，未判定通过';
+      run.message = controller.signal.aborted ? '操作已停止，或授权已撤回。' : timeout.aborted ? '这次检查超时了。请查看已完成的操作，缩小范围后再试。' :
+        error instanceof WebBlocked ? error.message : '没能完成检查。请核对运行环境、权限和执行记录。';
       for (const candidate of run.candidates) if (candidate.status !== 'rejected') candidate.status = 'blocked';
     } finally {
       const follow = this.follows.get(projectId);

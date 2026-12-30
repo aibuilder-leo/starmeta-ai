@@ -750,7 +750,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
     answers: deps.store.answers(task.id),
     timeline: history.map((event) => {
       const payload = JSON.parse(event.payload_json) as { summary?: string; evidenceId?: string; tool?: unknown; path?: unknown; exitCode?: unknown; failed?: unknown; ruleIds?: unknown };
-      const deliveryVersion = event.type === 'verify.finished' && typeof payload.evidenceId === 'string'
+      const deliveryVersion = (event.type === 'verify.finished' || event.type === 'review.published') && typeof payload.evidenceId === 'string'
         ? evidenceById.get(payload.evidenceId)?.delivery_version : undefined;
       const activity = event.type === 'agent.action' && typeof payload.tool === 'string' ? { tool: payload.tool,
         ...(typeof payload.path === 'string' ? { path: payload.path } : {}),

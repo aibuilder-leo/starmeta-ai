@@ -58,7 +58,7 @@ export class DshChatRuntime implements ChatRuntime {
     const profileDir = join(home, 'profiles', profile);
     await mkdir(profileDir, { recursive: true, mode: 0o700 });
     const failed = new AbortController();
-    const timeout = config.timeoutMs ?? (input.discovery ? 480_000 : 180_000);
+    const timeout = config.timeoutMs ?? input.readTimeoutMs ?? 180_000;
     const signal = AbortSignal.any([userSignal, failed.signal, AbortSignal.timeout(timeout)]);
     const endpoint = config.baseUrl + '/chat/completions';
     const headers = { 'content-type':'application/json', ...(config.apiKey?{authorization:`Bearer ${config.apiKey}`}:{}) };

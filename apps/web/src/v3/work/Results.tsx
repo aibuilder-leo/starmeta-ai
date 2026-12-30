@@ -1,7 +1,7 @@
 import type { AnalysisReport, ReviewReport } from '@starmeta-ai/contracts/rd';
 import { changeRequestTerm, copy, v3Link, withTerm, type CodeHostKind } from '../copy';
-import { manualStatus, proofOf } from '../shell/evidence';
-import { Markdown } from '../Markdown';
+import { currentReport, deliveryProof, manualStatus, reviewPublication, testSummary, unreadSummary } from '../shell/evidence';
+import { Markdown, markdownText } from '../Markdown';
 import type { DeliveryView, V3Session } from '../types';
 import { Chip, DefinitionList, Section, Time } from '../ui';
 import { CompareFrozenDeliveries, FrozenDeliveryEvidence, FrozenDeliveryReview, PublishedDeliveryStatus } from './DeliveryReview';
@@ -29,12 +29,14 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
   onSelection: (version: number, ids: string[]) => void;
 }) {
   const term = changeRequestTerm(codeHostKind);
-  const proof = proofOf(session);
+  const proof = deliveryProof(session);
   const request = requestEvidence(session);
   const selected = session.deliveries.find((delivery) => delivery.version === requestedDeliveryVersion);
   const deliveries = requestedDeliveryVersion === undefined ? session.deliveries : selected ? [selected] : [];
   const preview = session.p1Features?.readOnlyPreview === true;
-  const report = requestedDeliveryVersion === undefined ? session.report : selected?.report;
+  const report = requestedDeliveryVersion === undefined ? currentReport(session) : selected?.report;
+  const version = requestedDeliveryVersion ?? session.task.deliveryVersion;
+  const posted = codeHostKind !== 'fake' && !!reviewPublication(session, version);
   const review = report && 'taskKind' in report && report.taskKind === 'review' ? report as ReviewReport : null;
   const analysis = report && !('taskKind' in report) ? report as AnalysisReport : null;
   if (requestedDeliveryVersion !== undefined && !selected) {
@@ -63,7 +65,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
               <Chip tone={session.mr.changeRequest.state === 'merged' ? 'ok' : session.mr.changeRequest.state === 'closed' ? 'err' : 'muted'}>
                 {changeRequestStateLabel[session.mr.changeRequest.state]}</Chip> <span className="v3-tiny">核对于 <Time value={session.mr.changeRequest.checkedAt} /></span></span> }] : []),
             ...(request ? [{ label: '对应交付', value: 'v' + request.delivery.version }] : []),
-            { label: '平台验证', value: !request ? '暂无验证记录' : request.evidence.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
+            { label: '平台验证', value: !request ? '暂无验证记录' : request.evidence.tests?.some(t => t.simulated) ? '含模拟结果' : request.evidence.passed ? <Chip tone="ok">通过</Chip> : '未通过' },
             { label: '人工判断', value: !request ? '暂无记录' : (request.evidence.checks ?? []).flatMap((check,i) =>
               check.result === 'unverified' ? [manualStatus(request.delivery,request.evidence,i)+' · '+check.text] : []).join('；') || '无' },
           ]} />
@@ -71,7 +73,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
         </Section>
       )}
       {session.p1Features?.deliveryComments && session.deliveries.length > 1 && <CompareFrozenDeliveries taskId={session.task.id} versions={session.deliveries.map((delivery) => delivery.version)} />}
-      {review && <Section title="评审意见"><ReviewResult report={review} codeHostKind={codeHostKind} /></Section>}
+      {review && <Section title="评审意见"><ReviewResult report={review} posted={posted} codeHostKind={codeHostKind} /></Section>}
       {analysis && <Section title="分析报告"><AnalysisResult report={analysis} /></Section>}
       {session.p1Features?.falsePass && deliveries.filter((delivery) => delivery.kind === 'report').map((delivery) =>
         <FalsePassPanel key={delivery.version} taskId={session.task.id} deliveryVersion={delivery.version} accepted={delivery.status === 'accepted'} />)}
@@ -105,11 +107,12 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
 
 /** 审阅时的验证与范围：逐条命令的退出码与耗时、未验证项、范围检查（T10）。 */
 function VerificationBlock({ evidence, delivery }: { evidence: NonNullable<V3Session['evidence']>; delivery: DeliveryView }) {
+  const simulated = evidence.tests?.some(test => test.simulated);
   return <div className="v3-review-verify" data-testid="review-verification">
-    <p className="v3-review-verify-head"><strong>验证</strong>{evidence.passed ? <Chip tone="ok">平台验证通过</Chip> : <Chip tone="err">平台验证未通过</Chip>}
+    <p className="v3-review-verify-head"><strong>验证</strong>{simulated ? <Chip tone="warn">{testSummary(evidence.tests).text}</Chip> : evidence.passed ? <Chip tone="ok">平台验证通过</Chip> : <Chip tone="err">平台验证未通过</Chip>}
       {evidence.rangeCheck && <span className="v3-tiny">范围：{evidence.rangeCheck === 'pass' ? '所有改动都在计划列出的路径内' : '有计划外改动'}</span>}</p>
     {(evidence.tests ?? []).length > 0 && <ul className="v3-rows">{evidence.tests!.map((test) => <li key={test.commandId} className="v3-row">
-      <span aria-hidden="true">{test.exitCode === 0 ? '✓' : '✗'}</span>
+      <span>{testSummary([test]).text}</span>
       <code className="v3-grow v3-ellipsis">{test.cmd ?? test.commandId}</code>
       <span className="v3-tiny">退出码 {test.exitCode ?? '—'}</span>
       {typeof test.durationMs === 'number' && <span className="v3-tiny">{(test.durationMs / 1000).toFixed(1)} 秒</span>}
@@ -118,7 +121,7 @@ function VerificationBlock({ evidence, delivery }: { evidence: NonNullable<V3Ses
   </div>;
 }
 
-const changeRequestStateLabel = { open: '已通过待合并', merged: '已合并', closed: '已关闭未合并', unknown: '状态待核对' } as const;
+const changeRequestStateLabel = { open: '未合并', merged: '已合并', closed: '已关闭未合并', unknown: '状态待核对' } as const;
 
 const reworkLabels: Record<string, string> = {
   queued: '待派发返工', accepted: '已接收返工', running: '正在返工', unknown: '返工结果待核对',
@@ -162,22 +165,24 @@ function PreviewDelivery({ delivery }: { delivery: DeliveryView }) {
   </Section>;
 }
 
-function ReviewResult({ report, preview = false, codeHostKind }: { report: ReviewReport; preview?: boolean; codeHostKind?: CodeHostKind }) {
+function ReviewResult({ report, preview = false, posted, codeHostKind }: { report: ReviewReport; preview?: boolean; posted?: boolean; codeHostKind?: CodeHostKind }) {
   const blocking = report.findings.filter((finding) => finding.level === 'blocking').length;
   const suggestions = report.findings.length - blocking;
   return (
     <div>
+      {report.summary && <Markdown text={report.summary} />}
       <div className="v3-result-head">
         <Chip tone={blocking ? 'err' : 'muted'}>阻塞 {blocking}</Chip>
         <Chip tone="run">建议 {suggestions}</Chip>
         <span className="v3-grow" />
-        {!preview && <span className="v3-tiny">{withTerm(`已以员工账号发到 ${changeRequestTerm(codeHostKind)}`)}</span>}
+        {!preview && posted && <span className="v3-tiny">{withTerm(`员工已将评审意见发到 ${changeRequestTerm(codeHostKind)}`)}</span>}
       </div>
-      {report.findings.length === 0 && <p className="v3-tiny">本次没有可行动的意见。</p>}
+      {report.findings.length === 0 && <p className="v3-tiny">本次没有提出修改意见。</p>}
       {report.findings.map((finding) => (
         <div key={finding.id} className={`v3-finding v3-finding-${finding.level === 'blocking' ? 'blocking' : 'suggestion'}`}>
-          <div className="v3-finding-title"><strong>{finding.level === 'blocking' ? '阻塞' : '建议'} · {finding.evidenceIds[0] ?? ''}</strong></div>
+          <div className="v3-finding-title"><strong>{finding.level === 'blocking' ? '阻塞' : '建议'} · {finding.title ? markdownText(finding.title) : finding.evidenceIds[0]}</strong></div>
           <Markdown text={finding.description} />
+          {!!finding.title && !!finding.evidenceIds.length && <span className="v3-tiny">依据 {finding.evidenceIds.join('、')}</span>}
         </div>
       ))}
       {!preview && <p className="v3-tiny">{copy.reviewNoAction}</p>}
@@ -191,14 +196,14 @@ function AnalysisResult({ report }: { report: AnalysisReport }) {
     <div>
       <h4>分析结论 <Chip tone={tone}>可信度 {report.confidence === 'high' ? '高' : report.confidence === 'medium' ? '中' : '低'}</Chip></h4>
       <Markdown text={report.conclusion}/>
-      {report.unreadSystems.length > 0 && <p className="v3-tiny">没有读取：{report.unreadSystems.join('、')}</p>}
+      {report.unreadSystems.length > 0 && <p className="v3-tiny" title={report.unreadSystems.join('、')}>{unreadSummary(report.unreadSystems)}</p>}
+      {report.recommendation && report.recommendation !== report.conclusion && <Section title="下一步建议"><Markdown text={report.recommendation} /></Section>}
       <Section title="依据">
         <ul className="v3-rows">{report.claims.map((claim, index) => (
           <li key={index} className="v3-row"><Chip tone={claim.status === 'confirmed' ? 'ok' : 'err'}>{claim.status === 'confirmed' ? '已确认' : '未能确认'}</Chip><Markdown className="v3-grow" text={claim.text}/></li>
         ))}</ul>
       </Section>
       {report.notRuledOut.length > 0 && <Section title="没有排除的可能"><ul className="v3-rows">{report.notRuledOut.map((item) => <li key={item} className="v3-row">{item}</li>)}</ul></Section>}
-      {report.recommendation && <Section title="建议"><Markdown text={report.recommendation} /></Section>}
     </div>
   );
 }

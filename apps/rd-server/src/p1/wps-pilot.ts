@@ -36,6 +36,7 @@ export class WpsPilotBridge {
   readonly reminders: OutboxChannel;
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
+  private readonly meetingReplies = new Set<Promise<void>>();
   private naming: Promise<void> | undefined;
   private stopped = false;
   private nextEnrollment = 0;
@@ -361,49 +362,61 @@ export class WpsPilotBridge {
     const account = wpsAccountKey(caller, pilot.projectId, bindingKey);
     // One WPS app can deliver the same DM to multiple installations. Ignore a
     // foreign code before dispatch, even when the user is a member of both.
+    const decision = m.chatType === 'p2p' ? wpsDecision.exec(m.text) : null;
+    const code = decision?.[2]?.toUpperCase();
     if (this.opts.sharedApp && m.chatType === 'p2p') {
-      const code = wpsDecision.exec(m.text)?.[2];
-      if (code ? !conversation.ownsCode(account, code.toUpperCase()) :
+      if (code ? !conversation.ownsCode(account, code) :
         wpsPendingMeetings(m) ? !this.canHost(pair.userId) || !wpsPendingMeetings(m, this.opts.sharedApp) : this.opts.sharedApp === 'secondary') return;
     }
     if (!await this.check(pair, bindingKey)) return;
     const active = (originGroup?: string) => this.current(pair)?.bindingKey === bindingKey &&
       (m.chatType !== 'group' || groupActive(m.chatId)) && (originGroup === undefined || groupActive(originGroup));
     if (!chatDb.run("INSERT OR IGNORE INTO wps_receipts VALUES(?,?,'processing')", id, Date.now()).changes) return;
-    let status = 'completed';
-    try {
-      const replies = await conversation.handle({ projectId: pilot.projectId, caller, bindingKey, active, chatType: m.chatType,
-        chatId: m.chatId, text: m.text, requestId: id, sourceMessageId: m.messageId,
-        ...(m.quoteMsgId ? { quoteMsgId: m.quoteMsgId } : {}) }).catch(() => {
-        status = 'rejected';
-        return [{ target: 'user' as const, text: '此次请求未能完成，请到星伴核对项目权限和任务状态。' }];
-      });
-      for (const reply of replies) {
-        const parsed = WpsReply.parse(reply);
-        const { target, text, card, targetId: requestedTarget, replyTo: requestedReply } = parsed;
-        const targetId = requestedTarget ?? (target === 'chat' ? m.chatId : m.senderId);
-        const replyTo = requestedReply ?? (target === 'chat' && m.chatType === 'group' ? m.messageId : undefined);
-        if (!await this.check(pair, bindingKey) || !active() || (target === 'chat' && !groupActive(targetId))) { status = 'revoked'; break; }
-        if (card?.updateMessageId) {
-          try {
-            await gateway.send({ target, id: targetId, text, card });
-            conversation.updated(account, card.cardId, card.updateMessageId);
-          } catch {
-            // The decision is committed. Only the same in-place update can be retried.
-            status = 'delivery_unconfirmed';
-            log.warn('wps_card_update_unconfirmed', {});
+    const respond = async () => {
+      let status = 'completed';
+      try {
+        const replies = await conversation.handle({ projectId: pilot.projectId, caller, bindingKey, active, chatType: m.chatType,
+          chatId: m.chatId, text: m.text, requestId: id, sourceMessageId: m.messageId,
+          ...(m.quoteMsgId ? { quoteMsgId: m.quoteMsgId } : {}) }).catch(() => {
+          status = 'rejected';
+          return [{ target: 'user' as const, text: '此次请求未能完成，请到星伴核对项目权限和任务状态。' }];
+        });
+        for (const reply of replies) {
+          const parsed = WpsReply.parse(reply);
+          const { target, text, card, targetId: requestedTarget, replyTo: requestedReply } = parsed;
+          const targetId = requestedTarget ?? (target === 'chat' ? m.chatId : m.senderId);
+          const replyTo = requestedReply ?? (target === 'chat' && m.chatType === 'group' ? m.messageId : undefined);
+          if (!await this.check(pair, bindingKey) || !active() || (target === 'chat' && !groupActive(targetId))) { status = 'revoked'; break; }
+          if (card?.updateMessageId) {
+            try {
+              await gateway.send({ target, id: targetId, text, card });
+              conversation.updated(account, card.cardId, card.updateMessageId);
+            } catch {
+              // The decision is committed. Only the same in-place update can be retried.
+              status = 'delivery_unconfirmed';
+              log.warn('wps_card_update_unconfirmed', {});
+            }
+            continue;
           }
-          continue;
+          const sent = await gateway.send({ target, id: targetId, text, ...(card ? { card } : {}), ...(replyTo ? { replyTo } : {}) });
+          if (card && !sent.textFallback) conversation.recordApprovalCard(card.cardId, account, sent.messageId);
         }
-        const sent = await gateway.send({ target, id: targetId, text, ...(card ? { card } : {}), ...(replyTo ? { replyTo } : {}) });
-        if (card && !sent.textFallback) conversation.recordApprovalCard(card.cardId, account, sent.messageId);
+      } catch {
+        status = 'delivery_unconfirmed';
+        log.warn('wps_reply_unconfirmed', {});
+      } finally {
+        chatDb.run('UPDATE wps_receipts SET status=? WHERE id=?', status, id);
       }
-    } catch {
-      status = 'delivery_unconfirmed';
-      log.warn('wps_reply_unconfirmed', {});
-    } finally {
-      chatDb.run('UPDATE wps_receipts SET status=? WHERE id=?', status, id);
-    }
+    };
+
+    // Only detach a live private minutes confirmation. Task cards take precedence in WpsConversation.
+    if (!this.opts.minutes || decision?.[1] !== '确认' || !code || m.messageId.startsWith('card:') ||
+        !chatDb.get(`SELECT 1 FROM wps_minutes WHERE account_key=? AND code=? AND state='proposed'
+          AND body IS NOT NULL AND expires_at>? AND NOT EXISTS (
+            SELECT 1 FROM wps_approval_messages WHERE account_key=? AND card_id=?)`, account, code, Date.now(), account, code)) return respond();
+    const pending = respond().catch(() => { log.warn('wps_meeting_reply_unconfirmed', {}); });
+    this.meetingReplies.add(pending);
+    void pending.then(() => this.meetingReplies.delete(pending));
   }
 
   /** 会后私信主持人，确认前只有会议主题和时间，不读取转写。结果不明时不重发。 */
@@ -521,5 +534,6 @@ export class WpsPilotBridge {
     clearTimeout(this.timer);
     await this.polling;
     await this.naming;
+    await Promise.all(this.meetingReplies);
   }
 }

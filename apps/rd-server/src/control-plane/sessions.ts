@@ -2097,7 +2097,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
     deps.store.putArtifact({ taskId: fresh.id, deliveryVersion: fresh.delivery_version || 1, kind: 'report_draft', path: '', sha256: '', baseSha: fresh.base_sha!, data: result.report });
     deps.store.patchNode(deps.store.nodeByType(fresh.id, 'verify').id, { status: 'active', started_at: new Date().toISOString(), ended_at: null });
     deps.store.systemPatch(fresh.id, { state: 'verifying', wait_reason: null, checkpoint: 'verify' });
-    deps.store.event({ taskId: fresh.id, runId: run.id, type: 'timeline.step', payload: { summary: '已提交分析报告，等待平台校验', stage: 'execute', runId: run.id } });
+    deps.store.event({ taskId: fresh.id, runId: run.id, type: 'timeline.step', payload: { summary: '分析报告写好了，平台正在核对引用。', stage: 'execute', runId: run.id } });
     return false;
   }
   if (result.type === 'submit_report' && fresh.task_kind === 'review' && fresh.work_kind !== 'release') {
@@ -2130,7 +2130,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
   deps.store.patchNode(deps.store.nodeByType(fresh.id, 'verify').id, { status: 'active', started_at: new Date().toISOString(), ended_at: null });
   const next = transitionTask(deps.store.mustTask(fresh.id).state, deps.store.mustTask(fresh.id).wait_reason, 'start_verify', fresh.autonomy_policy);
   deps.store.systemPatch(fresh.id, { state: next.state, wait_reason: next.waitReason, checkpoint: 'verify' });
-  deps.store.event({ taskId: fresh.id, runId: run.id, type: 'timeline.step', payload: { summary: '已提交交付意图，等待平台验证', stage: 'execute', runId: run.id } });
+  deps.store.event({ taskId: fresh.id, runId: run.id, type: 'timeline.step', payload: { summary: '改动已提交给平台检查，结果还没出来。', stage: 'execute', runId: run.id } });
   deps.store.event({ taskId: fresh.id, runId: run.id, type: 'verify.started', payload: { claimedSha: result.claimedSha, summary: '开始平台验证' } });
   return false;
 }
@@ -2321,7 +2321,7 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     // Y1-8: record a platform failure code so the home failure summary says "验证未通过" with
     // fixed copy instead of the generic sentence. Retry stays available (retryable: true).
     deps.store.systemPatch(fresh.id, { state: failed.state, wait_reason: failed.waitReason,
-      failure_json: JSON.stringify({ code: 'verification_failed', message: '平台验证未通过；已保留证据供人工核对',
+      failure_json: JSON.stringify({ code: 'verification_failed', message: '这版没通过平台验证。请先查看验证记录，再决定是否重试。',
         retryable: true, recoveryAction: 'retry', checkpoint: fresh.checkpoint }) });
     onSessionSettled(deps, fresh.id);
     deps.store.audit('task.verify_failed', '验证失败，已交给人', { taskId: fresh.id });

@@ -1,3 +1,5 @@
+import { WpsMeetingJobs } from './wps-meeting-jobs';
+import { MeetingStatusQuery } from '@starmeta-ai/contracts/rd';
 import { githubMentionRead, githubMentionWrites } from './github-mentions';
 import { onboardingSession, type CardSource } from '../chat/task-start';
 import { recordTaskNote } from './task-notes';
@@ -106,7 +108,7 @@ const handoffChatCollection = '/api/sessions/:taskId/handoff/chats';
 
 const protectedReadRoutes = new Set([
   '/api/wps/meeting-entry',
-  '/api/wps/meeting-grant',
+  '/api/wps/meeting-grant', '/api/wps/meeting-status',
   '/api/personal-agent', '/api/personal-agent/unread', '/api/personal-agent/tasks', '/api/personal-agent/watch',
   '/api/discovery',
   '/api/goals', '/api/goals/unread', '/api/goals/history',
@@ -114,7 +116,7 @@ const protectedReadRoutes = new Set([
   '/api/projects/:id/web-check', '/api/projects/:id/web-check/evidence/:hash',
   '/api/projects/:id/intake',
   '/api/groups/candidates', '/api/groups/:id/works',
-  githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/meetings/review', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
+  githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/meetings/status', '/api/meetings/review', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
   myPath,grantPath,githubCallback,
   ...repositoryReadRoutes,
   ...chatRoutes().read, ...chatRoutes(handoffChatCollection).read,
@@ -703,7 +705,17 @@ export class P1Http {
   }
 
   register(app: FastifyInstance): void {
-    this.options.wpsWeb?.register(app);
+    const meetingJobs = new WpsMeetingJobs();
+    app.addHook('onClose', () => meetingJobs.close());
+    this.options.wpsWeb?.register(app, meetingJobs);
+    app.get('/api/wps/meeting-status', async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { session } = this.identity(req);
+      const query = MeetingStatusQuery.safeParse(req.query).data;
+      if (!query) throw new ProjectAccessError('validation');
+      this.requireProjectRead(req, query.projectId);
+      return meetingJobs.status(reply, session, query.projectId, query.requestId);
+    });
     const roles = this.options.employeeRoles;
     if (roles && this.options.start && !this.options.preview) app.post('/api/employees/:id/onboarding', async (req, reply) => {
       const { projectId, requestId } = OnboardingRequest.parse(req.body);
@@ -765,9 +777,12 @@ export class P1Http {
       const form = WpsHostedRequest.safeParse(req.body).data;
       if (!form || req.url.includes('?')) throw new AuthError('validation');
       this.cardDispatcher(req, form.projectId);
-      const result = await this.options.hosted?.(caller, form, () => this.sessionActive(session));
-      if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
-      return WpsHostedResult.parse(result);
+      const read = async () => {
+        const result = await this.options.hosted?.(caller, form, () => this.sessionActive(session));
+        if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
+        return WpsHostedResult.parse(result);
+      };
+      return form.ticket ? meetingJobs.run(req, reply, session, form.projectId, read) : read();
     });
     app.post('/api/wps/meeting-import', { bodyLimit: 192 * 1024 }, async (req, reply) => {
       reply.header('Cache-Control', 'no-store');
@@ -778,9 +793,11 @@ export class P1Http {
         (this.options.wpsMeeting && WpsMeetingConfirmation.safeParse(req.body).data);
       if (!form || req.url.includes('?')) throw new AuthError('validation');
       this.cardDispatcher(req, form.projectId);
-      const result = await meetings.importMeeting(caller, form, () => this.sessionActive(session));
-      if (!result) throw new AuthError('forbidden');
-      return WpsMeetingGrantResult.parse(result);
+      return meetingJobs.run(req, reply, session, form.projectId, async () => {
+        const result = await meetings.importMeeting(caller, form, () => this.sessionActive(session));
+        if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
+        return WpsMeetingGrantResult.parse(result);
+      });
     });
     app.get('/api/wps/meeting-entry', async (req, reply) => {
       reply.header('Cache-Control', 'no-store');

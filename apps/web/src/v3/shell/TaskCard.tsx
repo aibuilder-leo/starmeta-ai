@@ -133,14 +133,14 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
   return <>{card.requestText && !repeated && <div className="m me"><Question text={card.requestText}/></div>}
     <div className="m"><AssistantMark/><div className="body"><div className="who">SkyCoder<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
-        <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，SkyCoder 只读代码，交付一份分析报告。' : '请核对验收条件和交付方式。确认后才开工。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : markdownText(card.title)}</h2>
+        <><div>{card.state === 'started' ? '任务已开始。' : analysis ? '确认后，SkyCoder 只读代码，交付一份分析报告。' : '请先看验收条件和交付方式。你确认后我再开工。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : markdownText(card.title)}</h2>
           {card.latestBranch && <p>启动时核对 GitHub 最新主分支 {project?.baseBranch}，无法确认时暂停，不使用旧版本代替。</p>}
           {limitSource && <details><summary>{analysis ? '沿用本次对话的分析范围' : '沿用本次对话中「不要推送」的要求'}</summary><TaskText text={limitSource} /></details>}
           {!followUp && card.lastFollowUp && <p role="status">{card.lastFollowUp==='apply' ? '已将补充加入验收条件。' : '上一条仅用于讨论，任务要求未变。'}</p>}
           <dl>{card.baseline && <><dt>开发基线</dt><dd>{card.baseline.taskNumber} · v{card.baseline.deliveryVersion} · <code>{card.baseline.commitSha.slice(0,12)}</code></dd></>}
             {analysis ? <><dt>范围</dt><dd>{projectName} · <b>只读分析，不修改代码</b></dd></> : <><dt>项目</dt><dd>{projectName}</dd>
               <dt>安排</dt><dd>{workLabels[card.workType]} · <b>{card.needsDesign ? '建议先出设计方案' : '直接开发'}</b>
-              {card.needsDesign ? '，再制定开发计划' : ''}</dd></>}
+              {card.needsDesign ? '，你确认方案后再开发' : ''}</dd></>}
             {!editingCriteria && <><dt>验收</dt><dd><ol className="criteria-list">{card.acceptance.map((t, i) => <li key={i}><TaskText text={t}/></li>)}</ol></dd>
               {!analysis && <><dt>交付</dt><dd>{card.diffOnly ? <span className="scope-note">仅交付代码差异</span> :
                 '按项目权限和执行计划，可能推送分支或创建合并请求。'}</dd></>}</>}</dl>

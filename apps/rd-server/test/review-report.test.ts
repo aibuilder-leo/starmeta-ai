@@ -99,7 +99,9 @@ describe('read-only review artifact verification', () => {
     expect(verify(value, ['feature-1']).checks[0]?.result).toBe('pass');
     value.sections[0]!.status = 'not_reviewed';
     expect(() => verify(value, ['feature-1'])).toThrow(/required review section/);
-    expect(verify(value).checks.some((check) => check.result === 'unverified')).toBe(true);
+    const unchecked = verify(value);
+    expect(unchecked.checks.some((check) => check.result === 'unverified')).toBe(true);
+    expect(renderReviewReport(unchecked.report).split('## 需求覆盖矩阵')[0]).toContain('1 项需求没检查');
     expect(() => verify(report(), ['unknown'])).toThrow(/required review section/);
   });
 
@@ -164,11 +166,15 @@ describe('read-only review artifact verification', () => {
     const leveled = {
       ...base,
       findings: [
-        { ...base.findings[0]!, level: 'blocking' as const },
         { ...base.findings[0]!, id: 'f2', title: '可读性', level: 'suggestion' as const, evidenceIds: ['code'] },
+        { ...base.findings[0]!, level: 'blocking' as const },
       ],
     };
     const output = renderReviewReport(verifyReviewReport({ report: leveled, repoPath, baseSha, home, requireFindingLevels: true }).report);
+    const [summary] = output.split(baseSha);
+    expect(summary).toContain(base.summary);
+    expect(summary).toContain(base.findings[0]!.title);
+    expect(summary).not.toContain('可读性');
     expect(output).toContain('阻塞 1 条 · 建议 1 条');
     expect(output).toContain('### 阻塞 · design.md:1–2');
     expect(output).toContain('### 建议 · src/feature.ts:1–1');

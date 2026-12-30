@@ -254,10 +254,10 @@ export class WpsConversation {
     const { store } = this.options;
     const analysis = card.workType === 'analysis';
     const stage = { design: analysis ? '分析' : '方案', build: '开发', review: '评审' };
-    const staff = card.assignments.flatMap(a => a.employeeId ? [stage[a.stage] + ' ' + oneline(store.mustEmployee(a.employeeId).name)] : []);
-    const delivery = analysis ? '只读分析，仅交付报告' :
-      (card.needsDesign ? '先出方案，通过后再开发' : '直接开发') + (card.diffOnly ? '，仅交付代码差异' : '，按项目配置交付');
-    return ['任务草稿（未启动）', '项目 · ' + oneline(store.mustProject(card.projectId).name), '需求 · ' + oneline(card.title),
+    const staff = card.assignments.flatMap(a => a.employeeId ? [oneline(store.mustEmployee(a.employeeId).name) + '负责' + stage[a.stage]] : []);
+    const delivery = analysis ? '只读代码，提交分析报告' :
+      (card.needsDesign ? '确认方案后再开发' : '直接开发') + (card.diffOnly ? '，仅交付代码差异' : '，按项目设置交付');
+    return ['任务草稿（未启动）', '需求 · ' + oneline(card.title), '项目 · ' + oneline(store.mustProject(card.projectId).name),
       '交付 · ' + delivery, '分工 · ' + (staff.join('，') || '待选择员工'), '验收条件',
       ...card.acceptance.map((item, index) => (index + 1) + '. ' + oneline(item))].join('\n');
   }

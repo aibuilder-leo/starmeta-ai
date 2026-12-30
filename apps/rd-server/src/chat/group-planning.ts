@@ -172,6 +172,7 @@ export async function propose(store: Store, rounds: ReadOnlyRounds, group: Group
   const allowAssistant = options?.allowAssistant && max > 0 && !developers.length;
   const instruction = persona +
     '\n本次你是星伴，负责分工、集成验证和交付。以当前群内分工和权限为准。测试岗位只改测试，功能优先分配研发。禁止编造人员、权限或外部操作。' +
+    '分工要写明每个人交什么，有依赖就说交给谁使用。验收条件要让接手人能照着操作并看到结果。' +
     '若只要求分析、解释、排查或报告，无需实现，直接返回 {"workKind":"analysis","summary":"标题","acceptance":["验收条件"],"delegates":[],"reviewEmployeeId":null}，不安排开发。' +
     '以下分工仅用于需要改代码的任务。评审由平台单独安排，开发分工应覆盖所需实现和测试。验收条件只描述交付结果和验证方式，不写人员编号。' +
     '只输出一个 JSON 对象，包含 summary（约15字的中文任务标题）、acceptance（1至6条可验证验收标准，每条最多200字）、';

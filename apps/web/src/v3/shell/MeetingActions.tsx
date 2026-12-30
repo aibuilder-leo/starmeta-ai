@@ -35,8 +35,8 @@ function Item({ action, canEdit, drafting, onChanged, onTask, ...people }: Parti
     <div className="fi-b">{action.text}</div>
     <div className="meeting-action-meta">
       <span className={'chip ' + tone}>{label}</span>
-      <span>{action.owner ? '负责人 ' + action.owner : '未指定负责人'}</span>
-      <span className={overdue ? 'overdue' : ''}>{action.due ? (overdue ? '已逾期 · ' : '截止 ') + (follow ? new Date(follow.deadline).toLocaleString('zh-CN', { hour12: false }) : action.due) : '未定截止时间'}</span>
+      {action.owner && <span>负责人 {action.owner}</span>}
+      {action.due && <span className={overdue ? 'overdue' : ''}>{overdue ? '已逾期 · ' : '截止 '}{follow ? new Date(follow.deadline).toLocaleString('zh-CN', { hour12: false }) : action.due}</span>}
       {action.task && <a href={shellLink('/g/' + encodeURIComponent(action.task.id))}>{action.task.publicNumber} · {userStateLabelOf(action.task.state as TaskState, null)}</a>}
     </div>
     {action.receipt&&<Receipt item={action.receipt}/>}
@@ -65,9 +65,22 @@ export function MeetingActions({ actions, canEdit, drafting, onChanged, onTask, 
   actions: MeetingAction[]; canEdit: boolean; drafting: boolean; onChanged: (action?: MeetingAction) => void; onTask: (action: MeetingAction, design: boolean) => void;
 }) {
   const { done, total, overdue } = meetingProgress(actions, localDate());
+  // Never hide tracked, scheduled or assigned work behind unassigned suggestions.
+  const tentative = (item: MeetingAction) => item.kind === 'development' && item.state === 'open' &&
+    !item.owner && !item.due && !item.tracking && !item.task && !item.receipt;
+  const fold = !people.assigned && actions.length > 4 && actions.some(item => !tentative(item));
+  const other = fold ? actions.filter(tentative) : [];
+  const primary = other.length ? actions.filter(item => !tentative(item)) : actions;
+  const list = (items: MeetingAction[]) => <ul className="meeting-actions">
+    {items.map(action => <Item key={action.id + action.version} {...people} {...{ action, canEdit, drafting, onChanged, onTask }} />)}
+  </ul>;
   return <section className="card note-actions" aria-label="行动项"><h3>{people.assigned ? '派给我的行动项' : '行动项'} {total > 0 && <small>{done}/{total} 已完成{overdue > 0 && ` · ${overdue} 逾期`}</small>}</h3>
-    {actions.length ? <><p className="tip">{people.assigned ? '认领后，你可以改期或提交结果。发起人负责验收。' : '对方认领并提交结果，你验收后才算完成。转成任务时，只带入你选中的内容。'}</p>
-      <ul className="meeting-actions">{actions.map(action => <Item key={action.id + action.version} {...people} {...{ action, canEdit, drafting, onChanged, onTask }} />)}</ul></>
+    {actions.length ? <><p className="tip">{people.assigned ? '认领后，你可以改期或提交结果。发起人负责验收。' : '整理成任务时，只会带入你选中的这一条。确认草稿后才会开工。'}</p>
+      {list(primary)}
+      {other.length > 0 && <details className="meeting-suggestions">
+        <summary>另有 {other.length} 条开发建议，尚未分工</summary>
+        {list(other)}
+      </details>}</>
       : <div className="empty">未提及</div>}
   </section>;
 }

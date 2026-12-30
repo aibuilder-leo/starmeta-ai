@@ -101,6 +101,14 @@ describe('V7 分析工作项', () => {
       expect(report.confidence).toBe('medium');
       // 模型给的 unreadSystems 被平台覆盖；跳过第一个系统（监控），由平台填写。
       expect(report.unreadSystems).toEqual([fixture.monitorId]);
+      const artifact = opened.cp.store.artifacts(taskId).find(item => item.kind === 'report')!;
+      const output = readFileSync(join(dirname(artifact.path), 'analysis.md'), 'utf8');
+      const [lead] = output.split('## 依据');
+      expect(lead).toContain(report.conclusion);
+      expect(lead).toContain(report.recommendation);
+      expect(lead).toMatch(/中等.*未读取.*监控/);
+      expect(lead).not.toContain(fixture.monitorId);
+      expect(output).toContain(report.claims[0]!.text);
     } finally {
       await opened.release();
       removeTestDir(opened.dir);
