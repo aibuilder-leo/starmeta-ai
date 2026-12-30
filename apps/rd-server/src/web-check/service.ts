@@ -354,7 +354,7 @@ export class WebChecks {
           preview: preview.preview, site: preview.site, entryPath: preview.entryPath, sources: preview.sources });
         requireWeb(controls.some(c => !c.blocked && !c.readOnly), '没有可安全操作的入口，请核对测试身份或预览');
         announce(`已实拍入口和 ${scenes.length} 个页面状态，正在结合已有测试整理常用操作。`);
-        const routes = await mapPaths(ask, controls, labels, 'titles' in preview ? preview.titles : '', scenes);
+        const routes = await mapPaths(ask, controls, labels, 'titles' in preview ? preview.titles : '', scenes, announce);
         // Preview only in the isolated, write-blocked browser. A sample can never
         // serve as the baseline or the independent verdict of a confirmed run.
         const samples = [];

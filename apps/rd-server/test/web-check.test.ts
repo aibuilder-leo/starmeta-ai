@@ -204,6 +204,49 @@ describe('Web 项目走查边界', () => {
     expect(variation({ ...route, expect: [['c3', 'content', '5']] }, 'nonce')).toBeUndefined();
   });
 
+  it('can recover a same-page action without navigation, but never adopts an unobserved control', async () => {
+    const local: WebControl[] = [
+      { key: 'c1', name: '原文', role: 'textbox', blocked: false },
+      { key: 'c2', name: '转为大写', role: 'button', blocked: false },
+      { key: 'c3', name: '转换结果', role: 'status', readOnly: true, blocked: false },
+      { key: 'c4', name: '发布', role: 'button', blocked: true },
+    ];
+    const preview = { title: '转换为大写', goal: '确认转换结果完整', actions: [['c1', 'fill', 'Hello'], ['c2', 'click', '']],
+      expect: [['c3', 'content', 'HELLO']] };
+    const inputs: object[] = [];
+    const retry: Ask = async (_role, _prompt, data, schema) => {
+      inputs.push(data);
+      return schema.parse({ summary: '未发现跳转', routes: inputs.length === 1 ? [] : [
+        { ...preview, actions: [['c4', 'click', '']] }, { ...preview, actions: [['c5', 'click', '']] }, preview] });
+    };
+    expect(await mapPaths(retry, local, '输入', '转换')).toEqual([{ ...preview, id: 'w1' }]);
+    expect(inputs).toHaveLength(2);
+    expect(inputs[0]).toMatchObject({ controls: local.slice(0, 3) });
+    expect(inputs[1]).toEqual(inputs[0]);
+  });
+
+  it('bounds a second opinion to one empty same-page plan and preserves safety and service failures', async () => {
+    const input: WebControl = { key: 'c1', role: 'textbox', name: '显示', unnamed: true, blocked: false };
+    const button: WebControl = { key: 'c2', role: 'button', name: '转换', blocked: false };
+    const decisions: object[] = [];
+    const empty: Ask = async (_role, _prompt, data, schema) => {
+      decisions.push(data);
+      return schema.parse({ summary: '无法核实', routes: [] });
+    };
+    for (const local of [[input], [button], [input, { ...button, blocked: true }], [input, button]]) {
+      decisions.length = 0;
+      await expect(mapPaths(empty, local, '', '')).rejects.toThrow('没有能安全验证');
+      expect(decisions).toHaveLength(local.includes(input) && local.includes(button) ? 2 : 1);
+    }
+    decisions.length = 0;
+    await expect(mapPaths(empty, [input, button], '', '', [{ via: 'c2', title: '另一页', labels: [],
+      frame: { at, action: '点击', image, observations: [] } }])).rejects.toThrow('没有能安全验证');
+    expect(decisions).toHaveLength(1);
+    const fail = vi.fn(async () => { throw new Error('预算已满'); });
+    await expect(mapPaths(fail, [input, button], '', '')).rejects.toThrow('预算已满');
+    expect(fail).toHaveBeenCalledOnce();
+  });
+
   it('binds both child actions and observations to the observed parent navigation', () => {
     const links: WebControl[] = [
       { key: 'c1', role: 'link', name: '内容', blocked: false },
