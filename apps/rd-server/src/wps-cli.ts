@@ -38,7 +38,7 @@ export async function runWpsCli(binary:string, args:string[], method:'GET'|'POST
     if(!addr || typeof addr==='string')throw new Error('wps_cli_unavailable');
     const {stdout}=await execute(binary,[...args,'--token-type','delegated','--output','json','--quiet','--timeout','12s'],{
       cwd:home,timeout:15_000,killSignal:'SIGKILL',maxBuffer:8*1024*1024,
-      env:{HOME:home,WPS365_CONFIG_DIR:home,WPS365_ACCESS_TOKEN:nonce,WPS365_API_BASE:'http://127.0.0.1:'+addr.port},
+      env:{HOME:home,GOMAXPROCS:'1',GOMEMLIMIT:'48MiB',WPS365_CONFIG_DIR:home,WPS365_ACCESS_TOKEN:nonce,WPS365_API_BASE:'http://127.0.0.1:'+addr.port},
     });
     if(!used || failure)throw new Error('wps_cli_incomplete');
     return response.parse(JSON.parse(stdout)).data;

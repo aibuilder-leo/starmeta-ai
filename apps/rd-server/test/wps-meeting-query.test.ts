@@ -56,6 +56,20 @@ it('stops on a revoked binding and discards the previous transcript before the m
   }
 });
 
+it.runIf(process.env.WPS_CLI_TEST_BINARY)('fills a full page of brief meetings using the same delegated identity without dropping busy rows', async () => {
+  const items = Array.from({length:20},(_,i)=>({id:String(i),subject:'例会'}));
+  const auth:string[] = [];
+  const client = new OfficialWpsClient({cliPath:process.env.WPS_CLI_TEST_BINARY,appId:'test',appSecret:'unit',companyId:'test',
+    now:()=>new Date(time),fetch:async(url,init)=>{
+      auth.push(new Headers(init?.headers).get('authorization') ?? '');
+      const path=new URL(String(url)).pathname;
+      return Response.json({code:0,data:path==='/v7/meetings'?{items}:{id:path.split('/').at(-1),start_time:start}});
+    }});
+  const result=await client.personalCli('private',inquiry.list);
+  expect(auth).toEqual(Array(21).fill('Bearer private'));
+  expect(result).toEqual(ready(JSON.stringify(items.map(m=>({id:m.id,title:m.subject,start,end:null})))));
+});
+
 it.runIf(process.env.WPS_CLI_TEST_BINARY)('passes the exact calendar interval to the installed delegated CLI and filters unexpected dates', async () => {
   const requests:URL[] = [];
   const client = new OfficialWpsClient({cliPath:process.env.WPS_CLI_TEST_BINARY,appId:'test',appSecret:'unit',companyId:'test',

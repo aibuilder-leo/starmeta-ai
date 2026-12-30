@@ -217,6 +217,11 @@ const transcriptResult = z.discriminatedUnion('status', [
   z.strictObject({ status: z.enum(['primary_only', 'identity', 'forbidden', 'pending', 'empty', 'unavailable']) }),
 ]);
 
+// Internal negotiation lets an older workbench keep its existing response contract during a rollout.
+const checkpoint = {saveRotation:z.literal(true).optional()};
+const readReply = z.strictObject({result:transcriptResult,...update,resume:z.literal(true).optional()})
+  .refine(response => !response.resume || (!!response.grant && response.result.status === 'pending'));
+
 export const WpsGatewayRpc = {
   groupName: {
     input: WpsRobotMessage.pick({ chatId: true }),
@@ -255,11 +260,11 @@ export const WpsGatewayRpc = {
     output: transcriptResult,
   },
   meetingAccess: {input:personal.extend({command:WpsConnect}),output:z.strictObject({result:WpsConnection,...update})},
-  cliRead:{input:personal.extend({operation:WpsCliRead}),output:z.strictObject({result:transcriptResult,...update})},
-  document:{input:personal.extend(documentIds),output:z.strictObject({result:transcriptResult,...update})},
+  cliRead:{input:personal.extend({operation:WpsCliRead,...checkpoint}),output:readReply},
+  document:{input:personal.extend({...documentIds,...checkpoint}),output:readReply},
   personalTranscript: {
-    input:binding.extend({meetingId:WpsResourceId, endedAt:WpsMeeting.shape.endedAt}),
-    output:z.strictObject({result:transcriptResult,...update}),
+    input:binding.extend({meetingId:WpsResourceId, endedAt:WpsMeeting.shape.endedAt,...checkpoint}),
+    output:readReply,
   },
   transcript: {
     input: z.strictObject({ meetingId: WpsResourceId, hostId: id, resource: WpsMeetingResource }),

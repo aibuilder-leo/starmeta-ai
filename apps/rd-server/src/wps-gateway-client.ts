@@ -13,7 +13,7 @@ type Rpc = typeof WpsGatewayRpc;
 type PersonalRoute='cliRead'|'meetingAccess'|'document'|'personalTranscript';
 type GatewayMethods = {
   [K in keyof Rpc]: K extends PersonalRoute
-    ? (input:Omit<z.infer<Rpc[K]['input']>,'grant'>)=>Promise<z.infer<Rpc[K]['output']>['result']>
+    ? (input:Omit<z.infer<Rpc[K]['input']>,'grant'|'saveRotation'>)=>Promise<z.infer<Rpc[K]['output']>['result']>
     : (input: z.infer<Rpc[K]['input']>) => Promise<z.infer<Rpc[K]['output']>>;
 };
 type OptionalMethods = 'cliRead' | 'document' | 'personalTranscript' | 'meetingAccess' | 'hostTranscript' | 'groupName';
@@ -28,25 +28,37 @@ export class WpsGrantStore {
   }
 
   async exchange<T>(input:{account:string;hostId:string},
-    run:(grant:WpsSealedGrant|undefined)=>Promise<{result:T;grant?:WpsSealedGrant|null|undefined}>):Promise<T>{
+    run:(grant:WpsSealedGrant|undefined)=>Promise<{result:T;grant?:WpsSealedGrant|null|undefined;resume?:true|undefined}>):Promise<T>{
     const owner=requestHash([input.account,input.hostId]);
     if(this.busy.has(owner))throw new Error('wps_account_busy');
     this.busy.add(owner);
     try {
       const saved=this.db.get<WpsSealedGrant>('SELECT blob,until_ms AS until FROM wps_personal_grants WHERE owner=?',owner);
-      const {result,grant}=await run(saved);
-      // Other workers may have disconnected or reauthorized while the RPC was in flight.
-      if (grant === null && saved) {
-        this.db.run('DELETE FROM wps_personal_grants WHERE owner=? AND blob=?',owner,saved.blob);
-      } else if (grant) {
-        const written = saved
-          ? this.db.run('UPDATE wps_personal_grants SET blob=?,until_ms=? WHERE owner=? AND blob=?',
-            grant.blob,grant.until,owner,saved.blob)
-          : this.db.run('INSERT OR IGNORE INTO wps_personal_grants VALUES(?,?,?)',owner,grant.blob,grant.until);
-        if (!written.changes) throw new Error('wps_grant_changed');
-      }
-      return result;
+      const first=await run(saved);
+      this.persist(owner,saved,first.grant);
+      if (!first.resume) return first.result;
+      if (!first.grant || !saved) throw new Error('wps_grant_missing');
+      // Keep the account lock across both calls. Never retry the retired token.
+      const next=await run(first.grant);
+      this.persist(owner,first.grant,next.grant);
+      if(next.resume)throw new Error('wps_grant_too_short');
+      return next.result;
     }finally{this.busy.delete(owner);}
+  }
+
+  // Other workers may have disconnected or reauthorized while the RPC was in flight.
+  private persist(owner:string,saved:WpsSealedGrant|undefined,grant:WpsSealedGrant|null|undefined){
+    if (grant === null && saved) {
+      this.db.run('DELETE FROM wps_personal_grants WHERE owner=? AND blob=?',owner,saved.blob);
+    } else if (grant) {
+      const written = saved
+        ? this.db.run('UPDATE wps_personal_grants SET blob=?,until_ms=? WHERE owner=? AND blob=?',
+          grant.blob,grant.until,owner,saved.blob)
+        : this.db.run('INSERT OR IGNORE INTO wps_personal_grants VALUES(?,?,?)',owner,grant.blob,grant.until);
+      if (!written.changes) throw new Error('wps_grant_changed');
+    } else if (saved && !this.db.get('SELECT 1 FROM wps_personal_grants WHERE owner=? AND blob=?',owner,saved.blob)) {
+      throw new Error('wps_grant_changed');
+    }
   }
 }
 export interface WpsPilotOptions {
@@ -129,11 +141,11 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
         ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
         WpsGatewayRpc.meetingAccess.output.parse(await post('meetingAccess',{...input,grant}))),
       cliRead:input=>sharedApp==='secondary' ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
-        WpsGatewayRpc.cliRead.output.parse(await post('cliRead',{...input,grant}))),
+        WpsGatewayRpc.cliRead.output.parse(await post('cliRead',{...input,grant,saveRotation:true}))),
       document:input=>sharedApp==='secondary' ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
-        WpsGatewayRpc.document.output.parse(await post('document',{...input,grant}))),
+        WpsGatewayRpc.document.output.parse(await post('document',{...input,grant,saveRotation:true}))),
       personalTranscript:input=>sharedApp==='secondary' ? Promise.resolve({status:'primary_only' as const}) : store.exchange(input,async grant=>
-        WpsGatewayRpc.personalTranscript.output.parse(await post('personalTranscript',{...input,grant}))),
+        WpsGatewayRpc.personalTranscript.output.parse(await post('personalTranscript',{...input,grant,saveRotation:true}))),
       hostTranscript: async input => WpsGatewayRpc.hostTranscript.output.parse(await post('hostTranscript', input)),
       transcript: async input => WpsGatewayRpc.transcript.output.parse(await post('transcript', input)),
       user: async input => WpsGatewayRpc.user.output.parse(await post('user', input)),
