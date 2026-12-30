@@ -89,6 +89,24 @@ test('页内导航要求原段落、可见标题和真实视口位置同时匹�
   expect(await sectionAt(page, section)).not.toBe('主题一览');
 });
 
+test('聚焦后才显示的页内链接会真实跳转，聚焦后改指向则停止', async ({ page }) => {
+  const { activateSection, sectionAt } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  await page.route('**/skip', r => r.fulfill({ contentType: 'text/html; charset=utf-8',
+    body: '<style>a{position:absolute;left:-1200px;top:0}a:focus{left:0}</style>' +
+      '<a href="#main">跳至内容</a><div style="height:1500px"></div><main id="main"><h1>正文</h1></main>' }));
+  await page.goto('/skip');
+  const link = page.getByRole('link', { name: '跳至内容' });
+  const target = (await controls(page)).find(c => c.name === '跳至内容');
+  expect(target?.section).toEqual({ id: 'main', title: '正文' });
+  page.setDefaultTimeout(2600);
+  expect(await activateSection(link, target)).toBe(true);
+  expect(await sectionAt(page, target?.section)).toBe('正文');
+  await page.goto('/skip');
+  await link.evaluate(el => el.addEventListener('focus', () => el.setAttribute('download', 'body')));
+  expect(await activateSection(link, target)).toBe(false);
+  expect(page.url()).not.toContain('#');
+});
+
 test('开发预览仅重试加载，遇到身份限制或写请求立即停止', async ({ browser }) => {
   const { createServer } = await import('node:http');
   const { openPreview } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
