@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
+import { repositoryOptionsFromEnv } from '../src/repositories/connections';
 import { GithubUserAuth } from '../src/connectors/github';
 
 afterEach(() => {
@@ -9,7 +10,7 @@ afterEach(() => {
 it('keeps the device secret on the server, honors slow_down, and isolates cancellation and polling by login', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const deviceCode = randomBytes(20).toString('hex');
-  const config = { clientId: 'example', clientSecret: randomBytes(20).toString('hex'), device: true };
+  const config = { clientId: 'example', device: true as const };
   let polls = 0;
   const auth = new GithubUserAuth(
     config,
@@ -53,7 +54,7 @@ it('keeps the device secret on the server, honors slow_down, and isolates cancel
 
 it('checks cancellation again after user verification and before persisting a device grant', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  const config = { clientId: 'example', clientSecret: randomBytes(20).toString('hex'), device: true };
+  const config = { clientId: 'example', device: true as const };
   const auth = new GithubUserAuth(
     config,
     async (url) =>
@@ -79,4 +80,22 @@ it('checks cancellation again after user verification and before persisting a de
       check();
     })
   ).rejects.toMatchObject({ code: 'unauthorized_action' });
+});
+
+it('uses only the public client ID for device flow and refresh, while web login requires a secret', async () => {
+  const env = { STARMATE_GITHUB_USER_CLIENT_ID: 'example' };
+  const options = (extra: NodeJS.ProcessEnv) => repositoryOptionsFromEnv(extra, '', 'http://rd.example.test', false);
+  expect(() => options(env)).toThrow('Incomplete GitHub user authorization');
+  expect(() => options({ STARMATE_GITHUB_USER_DEVICE_FLOW: '1' })).toThrow('Incomplete GitHub user authorization');
+  const { githubUser } = options({ ...env, STARMATE_GITHUB_USER_DEVICE_FLOW: '1' });
+  expect(githubUser?.device).toBe(true);
+  const refresh = randomBytes(20).toString('hex');
+  const token = randomBytes(20).toString('hex');
+  const auth = new GithubUserAuth(githubUser!, async (_, init) => {
+    const fields = Object.fromEntries(new URLSearchParams(String(init?.body)));
+    expect(fields).toEqual({ client_id: 'example', grant_type: 'refresh_token', refresh_token: refresh });
+    return Response.json({ access_token: token, expires_in: 3600 });
+  }, '');
+  const result = await auth.refresh({ provider: 'github', token, oauth: { clientId: 'example', refresh } });
+  expect(result?.token).toBe(token);
 });

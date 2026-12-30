@@ -4,7 +4,9 @@ import { ErrorCodes, RdError, type GitHubLogin } from '@starmeta-ai/contracts/rd
 import { readBoundedJson } from '../bounded-json';
 
 export const githubCallback = '/api/me/connectors/github/callback';
-export type GithubUserConfig = { clientId: string; clientSecret: string; device?: boolean };
+export type GithubUserConfig =
+  | { clientId: string; device: true }
+  | { clientId: string; clientSecret: string; device?: false };
 const credential = z.string().regex(/^[!-~]{8,4096}$/);
 const lifetime = z
   .int()
@@ -134,7 +136,7 @@ export class GithubUserAuth {
   async finish(session: string, state: string, code: string) {
     const p = this.get(session, state);
     this.pending.delete(state);
-    if (p.flow !== 'web' || !code) throw expired();
+    if (p.flow !== 'web' || this.config.device || !code) throw expired();
     const secret = this.grant(
       await this.post('oauth/access_token', {
         client_secret: this.config.clientSecret,
@@ -184,7 +186,7 @@ export class GithubUserAuth {
     if (!this.matches(secret) || !secret.oauth.refresh || (secret.oauth.refreshExpires ?? Infinity) <= Date.now())
       throw expired();
     const result = await this.post('oauth/access_token', {
-      client_secret: this.config.clientSecret,
+      ...(this.config.device ? {} : { client_secret: this.config.clientSecret }),
       grant_type: 'refresh_token',
       refresh_token: secret.oauth.refresh,
     });

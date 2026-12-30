@@ -132,10 +132,13 @@ export function repositoryOptionsFromEnv(env: NodeJS.ProcessEnv, dataDir: string
   }
   const userClient = env.STARMATE_GITHUB_USER_CLIENT_ID?.trim();
   const userSecret = env.STARMATE_GITHUB_USER_CLIENT_SECRET?.trim();
-  if (!!userClient !== !!userSecret) throw new Error('Incomplete GitHub user authorization configuration');
-  const githubUser = userClient && userSecret
-    ? { clientId: userClient, clientSecret: userSecret, device: env.STARMATE_GITHUB_USER_DEVICE_FLOW === '1' }
-    : undefined;
+  const device = env.STARMATE_GITHUB_USER_DEVICE_FLOW === '1';
+  let githubUser: GithubUserConfig | undefined;
+  if (device || userClient || userSecret) {
+    if (device && userClient) githubUser = { clientId: userClient, device: true };
+    else if (userClient && userSecret) githubUser = { clientId: userClient, clientSecret: userSecret };
+    else throw new Error('Incomplete GitHub user authorization configuration');
+  }
   const connector = githubConnectorFromEnv(env);
   const delivery = !local && env.STARMATE_GITHUB_DELIVERY_FILE?.trim();
   return { origin, local, basePath: local ? '' : workbenchPath(env.STARMATE_P1_BASE_PATH),

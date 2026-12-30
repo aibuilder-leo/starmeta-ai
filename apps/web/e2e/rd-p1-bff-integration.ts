@@ -198,7 +198,7 @@ try {
     staticDir, p1: writable, projectName, presetEmployee: true, backgroundTasks: true,
     repositories: { origin, basePath, local: false, key: randomBytes(32), personalEnrollment: true,
       sealedBinding: true, ezoneOrigin: 'https://code.example.test', galaxyOrigin: 'https://issues.example.test',
-      githubUser: { clientId: 'example-client', clientSecret: 'example-secret', device: true },
+      githubUser: { clientId: 'example-client', device: true },
       fetchImpl: async input => {
         switch (new URL(String(input)).pathname) {
           case '/login/device/code': return Response.json({ device_code: 'server-only-code', user_code: 'TEST-1234',
