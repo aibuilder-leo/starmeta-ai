@@ -194,8 +194,19 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
       grants.push(request);
       if (request.method() === 'GET') return route.fulfill({ json: { appId: 'app-1', pending: saved ? 0 : pending } });
       posts.push(request);
-      saved = posts.length > 1;
-      return route.fulfill({ json: { saved, message: saved ? '已建立个人纪要索引' : '暂未找到转写，请使用原确认码重试' } });
+      if (posts.length === 1) return route.fulfill({ json: { saved: false, message: '暂未找到转写，请使用原确认码重试' } });
+      expect(request.headers().prefer).toBe('respond-async');
+      return route.fulfill({ status: 202, json: { state: 'pending', requestId: 'grant-job' } });
+    }
+    if (path === '/api/wps/meeting-status') {
+      expect(request.method()).toBe('GET');
+      expect(request.postData()).toBeNull();
+      expect(new URL(request.url()).search).toBe('?projectId=p1&requestId=grant-job');
+      if (!saved) {
+        saved = true;
+        return route.fulfill({ status: 502 });
+      }
+      return route.fulfill({ json: { saved, message: '纪要已保存，仅你可见。只整理了部分转写。\n' + portal + '/' + meetingRoute + '&noteId=74b132ab-43c3-41d4-b459-081689d39061' } });
     }
     return route.fulfill({ status: 404, json: {} });
   });
@@ -347,7 +358,9 @@ test('a host chooses one source per click, retries the same confirmation and ref
     app_id: 'app-1', scope_list: ['kso.user_base.read', 'kso.meeting_recording.read', 'kso.meeting_recording_content.read'],
   });
   await page.evaluate(() => window.testWpsAccess[1]!.onSuccess({ code: 'synthetic-second' }));
-  await expect(page.getByText('已建立个人纪要索引')).toBeVisible();
+  await expect(panel.getByRole('status')).toContainText('只整理了部分转写');
+  await expect(panel.getByRole('status')).not.toContainText('https://');
+  await expect(panel.getByRole('link', { name: '查看纪要' })).toHaveAttribute('href', meetingRoute + '&noteId=74b132ab-43c3-41d4-b459-081689d39061');
   await expect(input).toHaveCount(0);
   await expect(page.getByText('本周交付会议')).toBeVisible();
   expect(posts.map(p => p.postDataJSON())).toEqual([

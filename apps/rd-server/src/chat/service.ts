@@ -66,8 +66,8 @@ interface PrivateReads {
 }
 
 export interface ChatRun extends PrivateReads {
-  /** Server-side, extended read-only research turn. */
-  discovery?: boolean;
+  /** Server-selected budget for a read-only round. The configured model limit still wins. */
+  readTimeoutMs?: number;
   meetings?: MeetingRequest;
   progress?: (value: NonNullable<ChatTurn['meetingProgress']>) => void;
   employeeId?: string;

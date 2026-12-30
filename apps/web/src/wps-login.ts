@@ -1,4 +1,5 @@
 import { WpsMeetingGrant, WpsMeetingGrantResult, WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd/browser';
+import { wpsMeetingResult } from './v3/meetings';
 import { enterpriseApi, rdFetch } from './rd-transport';
 
 type Sdk = {
@@ -84,8 +85,8 @@ export async function grantWpsMeeting(appId: string, input: Omit<WpsMeetingGrant
   const body = WpsMeetingGrant.parse({ ...input, code });
   const response = await rdFetch('/api/wps/meeting-grant', {
     method: 'POST', mode: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'strict-origin', signal,
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' }, body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error();
-  return WpsMeetingGrantResult.parse(await response.json());
+  return WpsMeetingGrantResult.parse(await wpsMeetingResult(await response.json(), input.projectId, signal));
 }

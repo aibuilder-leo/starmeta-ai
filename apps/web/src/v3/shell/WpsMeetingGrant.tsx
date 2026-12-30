@@ -1,11 +1,38 @@
 import { useEffect, useRef, useState } from 'react';
-import { post } from '../http';
-import { WpsMeetingCopy, WpsMeetingEntry, WpsMeetingConfirmation, WpsMeetingGrantResult, WpsMeetingImport, WpsMeetingGrant, WpsMeetingGrantInfo } from '@starmeta-ai/contracts/rd/browser';
+import { rd, withRequestKey } from '../http';
+import { wpsMeetingResult } from '../meetings';
+import { MeetingListQuery, WpsMeetingCopy, WpsMeetingEntry, WpsMeetingConfirmation, WpsMeetingGrantResult, WpsMeetingImport, WpsMeetingGrant, WpsMeetingGrantInfo } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../../rd-transport';
 import type { Project } from '../types';
 import { meetingLink } from './route';
 
-function HostImport({ projectId, onSaved }: { projectId: string; onSaved: () => void }) {
+// WPS text receipts end with a link. On the web, keep the warning and link to this project's own note.
+function SavedMeeting({ message, projectId }: { message: string; projectId: string }) {
+  const link = /\nhttps?:\/\/[^\s#]+(#\/v3\/meetings\/\S+\?shell=3&noteId=([a-f0-9-]+))$/iu.exec(message);
+  const noteId = link?.[2];
+  if (!link || !noteId || !MeetingListQuery.safeParse({ projectId, noteId }).success ||
+      link[1] !== meetingLink(projectId, noteId)) return <p role="status">{message}</p>;
+  return <p role="status">{message.slice(0, link.index)} <a href={meetingLink(projectId, noteId)}>查看纪要</a></p>;
+}
+
+function useMeetingImport(projectId: string) {
+  const current = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const request = new AbortController();
+    current.current = request;
+    return () => request.abort();
+  }, [projectId]);
+  return (form: WpsMeetingImport | WpsMeetingConfirmation) => {
+    const path = '/api/wps/meeting-import', signal = current.current?.signal;
+    return withRequestKey(path, 'POST', form, async idempotencyKey => {
+      const first = await rd(path, { method: 'POST', body: form, respondAsync: true, idempotencyKey, signal });
+      return WpsMeetingGrantResult.parse(await wpsMeetingResult(first, form.projectId, signal));
+    });
+  };
+}
+
+function HostImport({ projectId, onSaved }: { projectId: string; onSaved: (message: string) => void }) {
+  const importMeeting = useMeetingImport(projectId);
   const [confirmation, setConfirmation] = useState('');
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
@@ -18,8 +45,8 @@ function HostImport({ projectId, onSaved }: { projectId: string; onSaved: () => 
     try {
       const copy = WpsMeetingCopy.parse(JSON.parse(await file.text()));
       const form = WpsMeetingImport.parse({ ...copy, projectId, confirmation });
-      const result = WpsMeetingGrantResult.parse(await post('/api/wps/meeting-import', form));
-      if (result.saved) onSaved();
+      const result = await importMeeting(form);
+      if (result.saved) onSaved(result.message);
       else setError(result.message);
     } catch (e) {
       setError(e instanceof SyntaxError || (e instanceof Error && e.name === 'ZodError')
@@ -45,17 +72,18 @@ function HostImport({ projectId, onSaved }: { projectId: string; onSaved: () => 
   </details>;
 }
 
-function PersonalConfirmation({projectId,onSaved}:{projectId:string;onSaved:()=>void}){
+function PersonalConfirmation({projectId,onSaved}:{projectId:string;onSaved:(message: string)=>void}){
   const [code,setCode]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const importMeeting = useMeetingImport(projectId);
   const form=WpsMeetingConfirmation.safeParse({projectId,confirmation:code}).data;
   async function submit(){
     if(!form||busy)return;
     setBusy(true);setError('');
     try{
-      const result=WpsMeetingGrantResult.parse(await post('/api/wps/meeting-import',form));
-      if(result.saved)onSaved();
+      const result=await importMeeting(form);
+      if(result.saved)onSaved(result.message);
       else setError(result.message);
     }catch{setError('请核对账号和确认码后重试。');}
     finally{setBusy(false);}
@@ -73,7 +101,7 @@ function PersonalConfirmation({projectId,onSaved}:{projectId:string;onSaved:()=>
 }
 
 export function WpsMeetingEntryCard({ projectId, onSaved }: { projectId: string; onSaved: () => void }) {
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState('');
   const [href, setHref] = useState<string>();
   const [personal,setPersonal]=useState<boolean|'import_only'>(false);
   const [open,setOpen]=useState(location.hash.endsWith('?shell=3&confirm=1'));
@@ -94,9 +122,9 @@ export function WpsMeetingEntryCard({ projectId, onSaved }: { projectId: string;
     }).catch(() => { /* Project notes remain usable when the WPS entry is unavailable. */ });
     return () => request.abort();
   }, [projectId]);
-  if (saved) return <p role="status">已整理本场转写，请在「我的纪要」查看。</p>;
+  if (saved) return <SavedMeeting message={saved} projectId={projectId} />;
+  const done = (message: string) => { setSaved(message); onSaved(); };
   if(personal){
-    const done=()=>{setSaved(true);onSaved();};
     return <section className="card blue wps-grant" aria-label="WPS 会议确认">
       {personal===true&&<a className="btn ink" href={target.href} onClick={()=>setOpen(true)}>确认本场 WPS 会议</a>}
       {personal===true&&open&&<PersonalConfirmation projectId={projectId} onSaved={done}/>}
@@ -108,7 +136,7 @@ export function WpsMeetingEntryCard({ projectId, onSaved }: { projectId: string;
     <details><summary>其他方式 · 单场授权或文件导入</summary>
     <p>请用主持人账号登录电脑端 WPS 协作。打开后，在本项目的会议纪要页输入 WPS 私信中的 8 位确认码，选择转写来源并授权整理。</p>
     <div className="acts"><a className="btn ink" href={href} rel="noreferrer">在 WPS 中确认本场会议</a></div>
-    <HostImport projectId={projectId} onSaved={() => { setSaved(true); onSaved(); }} />
+    <HostImport projectId={projectId} onSaved={done} />
   </details></section>;
 }
 
@@ -142,7 +170,7 @@ export function WpsMeetingGrantCard({ project, onSaved }: { project: Project; on
     inFlight.current = request;
     setBusy(true);
     setResult(undefined);
-    const timeout = setTimeout(() => request.abort(), 180_000);
+    const timeout = setTimeout(() => request.abort(), 600_000);
     try {
       const { grantWpsMeeting } = await import('../../wps-login');
       const outcome = await grantWpsMeeting(info.appId, { projectId, confirmation, kind }, request.signal);
@@ -183,6 +211,7 @@ export function WpsMeetingGrantCard({ project, onSaved }: { project: Project; on
         </button>
       </div>
     </>}
-    {result && <p role={result.saved ? 'status' : 'alert'}>{result.message}</p>}
+    {result && (result.saved ? <SavedMeeting message={result.message} projectId={projectId} /> :
+      <p role="alert">{result.message}</p>)}
   </section>;
 }

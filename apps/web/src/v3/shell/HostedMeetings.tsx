@@ -1,6 +1,7 @@
 import {useState,useEffect,useRef} from 'react';
 import {WpsHostedResult,type WpsHostedRequest} from '@starmeta-ai/contracts/rd/browser';
 import {rd} from '../http';
+import {wpsMeetingResult} from '../meetings';
 import {meetingLink} from './route';
 import {WorkspaceIcon} from './WorkspaceIcon';
 import {WpsConnector,type ConnectionState} from './WpsConnector';
@@ -22,8 +23,10 @@ export function HostedMeetings({projectId}:{projectId:string}){
     const signal=controller.current?.signal;
     setBusy(ticket??'list');setError('');
     try{
-      const response=WpsHostedResult.parse(await rd('/api/wps/hosted',{method:'POST',body:{
-        projectId,range,...(range==='calendar'?{month}:{}),cursor:next.at(-1),ticket},signal}));
+      const first = await rd('/api/wps/hosted', { method: 'POST', body: {
+        projectId, range, ...(range === 'calendar' ? {month} : {}), cursor: next.at(-1), ticket
+      }, respondAsync: !!ticket, signal });
+      const response = WpsHostedResult.parse(await wpsMeetingResult(first, projectId, signal));
       if(signal?.aborted)return;
       if(response.noteId)location.hash=meetingLink(projectId,response.noteId);
       else if(response.message)setError(response.message);

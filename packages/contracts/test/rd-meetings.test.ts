@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { MyHistoryQuery, WpsReadRequest, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
-import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
+import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, MeetingPending, MeetingStatusQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
 
 it('binds host authorization to an existing private confirmation, never a browser-selected resource', () => {
   const form = { projectId: 'project', confirmation: 'ff518Cd2', kind: 'minutes', code: 'temporary' };
@@ -40,6 +40,15 @@ it('accepts only internal note references and never accepts knowledge consent fr
   expect(MeetingListQuery.safeParse({ projectId: 'p', noteId }).success).toBe(true);
   expect(MeetingCitation.safeParse({ noteId: 'https://example.org', title: 'demo', locator: '决定 1' }).success).toBe(false);
   expect(MeetingInput.safeParse({ projectId: 'p', title: 'demo', text: 'x', requestId: 'r', includeInKnowledge: true }).success).toBe(false);
+});
+
+it('keeps the transcript and identity out of background progress checks', () => {
+  const query = { projectId: 'p', requestId: 'r' };
+  const form = { ...query, title: '例会', text: '下周试用' };
+  expect(MeetingStatusQuery.parse(query)).toEqual(query);
+  expect(MeetingStatusQuery.safeParse(form).success).toBe(false);
+  expect(MeetingStatusQuery.safeParse({ ...query, userId: 'other' }).success).toBe(false);
+  expect(MeetingPending.safeParse({ state: 'pending', requestId: 'r', text: 'secret' }).success).toBe(false);
 });
 
 it('counts closure without dropped items and treats only past due dates as overdue', () => {

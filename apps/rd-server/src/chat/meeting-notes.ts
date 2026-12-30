@@ -1,3 +1,4 @@
+import { log } from '../log';
 import { replyStyle } from '../plain-language';
 import { deliveryReceipt } from './meeting-receipts';
 import { randomUUID } from 'node:crypto';
@@ -23,32 +24,38 @@ export type NewNote = { projectId: string; title: string; text: string; userId: 
 const NOTES = `SELECT n.*,s.kind AS source,EXISTS(SELECT 1 FROM meeting_knowledge k WHERE k.note_id=n.id) AS indexed
   FROM visible_meeting_notes n LEFT JOIN meeting_note_sources s ON s.note_id=n.id`;
 const looseDetail = z.object({ text: z.string(), owner: z.string().nullish(), due: z.string().nullish() });
-const instructions = '整理会议。只输出 JSON 对象，discussion 讨论要点、decisions 已决定事项、todos 待办、candidates 研发需求候选。每项是至多16条、每条不超过500字的字符串数组。无依据时用空数组。' +
-  '先写会上明确做出的决定。同一结论只写一次，把条件和结果写在一起。建议、风险和没定的事只放进 discussion，不能把假设写成已经发生的故障。' +
-  'candidates 只放能单独交给研发的具体改动。用一两句短话写清改什么、什么情况下会怎样、什么不能变。同一结果只说一次，不堆同义句。保留明确说过的例外和限制，因为转任务时只会带入这一条。' +
-  '同一需求有概括和具体分工时，以具体分工为准，不要再列一个笼统的总任务。有明确负责人的开发也放在 candidates，姓名写在 details 的 owner 里，不要在动作前重复姓名。' +
-  'todos 只放约定要做的其他事情，如请谁确认、准备资料和人工复测。不要和 candidates 重复。不要把其他排期自动列为本次任务。' +
-  '另加 details 数组，为有明确负责人或截止时间的 todos、candidates 条目给出 {text, owner, due}：text 与条目原文完全一致，owner 是原文出现的人名，due 是 YYYY-MM-DD（按 date 换算相对日期）。没有明说的填 null，不要推测。';
+const instructions = [
+  '写一份半分钟能看完的会后纪要。只输出一个 JSON，无其他内容。先找会上实际拍板、分工、争议的事。附件是参考资料，只用来补全这些事的条件；不复述附件，不把附件中的功能当成会上新增的决定、分工或问题。',
+  'decisions 用短句列本次决定。先说范围和轻重缓急，再说关键决定。同一规则的对象、条件和持续时间合成一句，不分两条重复说。discussion 只列会上明确提出的风险和没定的事。假设不写成故障。各用 1 到 4 条，没提就用 []。',
+  'candidates 只列会上具体交给研发的改动，先列已分工的。已经分到人的部分不要再提一个总任务。仅提到排期或优先级的事放进 decisions 就够了。todos 列其余明确的分工，如谁要准备什么、核对什么。不要自拟待办、拆出零散步骤或复制产品清单。每组最多 16 条，没有就用 []。',
+  '两组分工都写成 {"text":"动作和预期结果","owner":null,"due":null}。只填明确指定的人和日期，日期用 date 换算 YYYY-MM-DD。text 不重复人名。',
+  '每一条分工都要能独立转发。接手人看不到 decisions 和其他任务。请把与这条分工有关的决定直接写进 text，包括谁有权操作、哪一步前后各是什么效果、例外情况怎么处理。原话只说“不影响原有行为”时，从会上已定的内容补全原有行为和适用期限。未定的事项单独放 discussion，除非会上明确要求某人跟进。不要给既定的分工加前提或自定顺序。每条最多 500 字。',
+].join('\n');
 
-function mockSummary(text: string): MeetingSummary & { details: Detail[] } {
+function mockSummary(text: string) {
   const rows = text.split(/[\n。；]+/u).map(row => row.trim().slice(0, 500)).filter(Boolean).slice(0, 16);
   const decisions = rows.filter(row => /决定|确定|同意|选定/.test(row));
   const todos = rows.filter(row => /需要|完成|负责|待办|跟进|新增|修复/.test(row));
-  const details = todos.map(row => ({ text: row, owner: /由([\p{Script=Han}\w]{2,8})负责/u.exec(row)?.[1] ?? null, due: /\d{4}-\d{2}-\d{2}/.exec(row)?.[0] ?? null }));
-  return { discussion: rows, decisions, todos, candidates: todos.length ? todos : rows.slice(0, 1), details };
+  const actions = todos.map(row => ({ text: row, owner: /由([\p{Script=Han}\w]{2,8})负责/u.exec(row)?.[1] ?? null, due: /\d{4}-\d{2}-\d{2}/.exec(row)?.[0] ?? null }));
+  return { discussion: rows, decisions, todos: actions, candidates: todos.length ? actions : rows.slice(0, 1) };
 }
 
-/** 负责人必须在原文出现、日期必须有效；不合格的字段按未提及处理，不影响纪要本身。 */
-function detailsOf(value: unknown, original: string) {
+// Keep the stored summary format. The model writes each action once, with its own attribution.
+const items = z.array(z.union([z.string(), looseDetail])).max(16);
+const minutes = MeetingSummary.extend({ todos: items, candidates: items, details: z.array(z.unknown()).optional() });
+function parseMinutes(output: string, original: string) {
+  const { decisions, discussion, todos, candidates, details: legacy = [] } = minutes.parse(JSON.parse(output));
   const details = new Map<string, Pick<Detail, 'owner' | 'due'>>();
-  if (!Array.isArray(value)) return details;
-  for (const item of value) {
+  for (const item of [...legacy, ...todos, ...candidates]) {
+    if (typeof item === 'string') continue;
     const detail = looseDetail.safeParse(item).data;
     if (!detail) continue;
-    const owner = MeetingActionOwner.safeParse(detail.owner).data ?? null;
+    const owner = MeetingActionOwner.safeParse(detail.owner).data;
     details.set(detail.text.trim(), { owner: owner && original.includes(owner) ? owner : null, due: z.iso.date().safeParse(detail.due).data ?? null });
   }
-  return details;
+  const text = (item: (typeof todos)[number]) => typeof item === 'string' ? item : item.text;
+  const summary = MeetingSummary.parse({ decisions, discussion, todos: todos.map(text), candidates: candidates.map(text) });
+  return { summary, details };
 }
 
 /** 以最新的任务为准：它被取消或删除后行动项重新可派，不会退回到更早的方案任务。 */
@@ -87,6 +94,7 @@ export function availableAction(db: Db, projectId: string, id: string, userId: s
 /** 项目会议纪要与行动项。网页和 WPS 共用；调用方负责校验身份和项目权限。 */
 export class MeetingNotes {
   private readonly db: Db;
+  private readonly activeByOwner = new Map<string, number>();
   directory: MeetingDirectory = () => [];
 
   constructor(private readonly store: Store, private readonly rounds: ReadOnlyRounds) {
@@ -112,7 +120,7 @@ export class MeetingNotes {
     this.db.tx(() => { for (const row of rows) this.insertActions(row.id, row.project_id, MeetingSummary.parse(JSON.parse(row.summary_json)), new Map(), row.created_at); });
   }
 
-  private insertActions(noteId: string, projectId: string, summary: MeetingSummary, details: ReturnType<typeof detailsOf>, at: string) {
+  private insertActions(noteId: string, projectId: string, summary: MeetingSummary, details: ReturnType<typeof parseMinutes>['details'], at: string) {
     // 同一件事常常同时出现在待办和需求候选里，只记一条，并保留“可转任务”。
     const development = new Set(summary.candidates);
     [...new Set([...summary.todos, ...summary.candidates])].forEach((text, position) => {
@@ -180,30 +188,46 @@ export class MeetingNotes {
     return listed;
   }
 
+  /** Completed requests stay readable after a restart, subject to current ownership and trash. */
+  byRequest(userId: string, requestId: string, hash?: string) {
+    const existing = this.db.get<NoteRow>(NOTES + ' WHERE n.created_by=? AND n.request_id=?', userId, requestId);
+    if (hash && existing && existing.input_hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, '这个编号已用于另一份纪要。请重新提交。');
+    if (hash && !existing && this.db.get('SELECT 1 FROM meeting_notes n JOIN meeting_trash t ON n.id=t.note_id WHERE n.created_by=? AND n.request_id=?',userId,requestId))
+      throw new RdError(ErrorCodes.conflict,'会议纪要已删除，可在回收站恢复');
+    return existing && this.present([existing])[0];
+  }
+
   /** admit 只在真正需要整理时扣减额度；active 在模型返回后、写入前再核对一次。 */
   async create(input: NewNote, active: () => boolean, admit?: () => void): Promise<{ note: MeetingNote; created: boolean }> {
     const { projectId, title, text, userId, requestId } = input;
     const hash = requestHash({ projectId, title, text, requestId });
-    const known = () => {
-      if(this.db.get('SELECT 1 FROM meeting_notes n JOIN meeting_trash t ON n.id=t.note_id WHERE n.created_by=? AND n.request_id=?',userId,requestId))
-        throw new RdError(ErrorCodes.conflict,'会议纪要已删除，可在回收站恢复');
-      const existing = this.db.get<NoteRow>(`${NOTES} WHERE n.created_by=? AND n.request_id=?`, userId, requestId);
-      if (existing && existing.input_hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, '请求编号已使用');
-      return existing && this.present([existing])[0];
-    };
+    const known = () => this.byRequest(userId, requestId, hash);
     const previous = known();
     if (previous) return { note: previous, created: false };
+    // The existing six-per-minute allowance must not stack across long model rounds.
+    const count = this.activeByOwner.get(userId) ?? 0;
+    if (count >= 6) throw new RdError(ErrorCodes.not_ready, '还有多份纪要正在整理，请等一份完成后再试。');
     admit?.();
     const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'full' }).format(input.at ?? new Date());
-    let summary: MeetingSummary, details: ReturnType<typeof detailsOf>;
+    const started = Date.now();
+    let phase = 'model';
+    this.activeByOwner.set(userId, count + 1);
+    let summary: MeetingSummary, details: ReturnType<typeof parseMinutes>['details'];
     try {
-      const raw: unknown = JSON.parse(await this.rounds.run('meeting', instructions, JSON.stringify({ date, title, content: text }), active,
-        () => JSON.stringify(mockSummary(text))));
-      const { details: extra, ...rest } = z.looseObject({ details: z.unknown() }).parse(raw);
-      summary = MeetingSummary.parse(rest);
-      details = detailsOf(extra, title + '\n' + text);
-    } catch { throw new RdError(ErrorCodes.not_ready, '会议纪要未能整理，请稍后重试'); }
-    if (!active()) throw new RdError(ErrorCodes.forbidden, '项目访问权限已变更');
+      const output = await this.rounds.run('minutes', instructions, JSON.stringify({ date, title, content: text }), active,
+        () => JSON.stringify(mockSummary(text)));
+      phase = 'format';
+      ({ summary, details } = parseMinutes(output, title + '\n' + text));
+    } catch {
+      // The raw model response and validation errors can both contain meeting text.
+      log.warn('meeting.failed', { phase, ms: Date.now() - started });
+      throw new RdError(ErrorCodes.not_ready, '这次没整理出纪要，请用原文重试。');
+    } finally {
+      const left = this.activeByOwner.get(userId)! - 1;
+      if (left) this.activeByOwner.set(userId, left);
+      else this.activeByOwner.delete(userId);
+    }
+    if (!active() || this.store.getSetting('kill_switch')) throw new RdError(ErrorCodes.forbidden, '项目访问权限已变更');
     const raced = known();
     if (raced) return { note: raced, created: false };
     const id = randomUUID(), at = new Date().toISOString();

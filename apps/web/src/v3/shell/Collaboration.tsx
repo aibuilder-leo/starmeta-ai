@@ -19,6 +19,7 @@ import { useGroupMentions } from './GroupMentions';
 import { transcribe, Voice } from './Voice';
 import { browserRequestId } from '../../browser-request-id';
 import { HostedMeetings } from './HostedMeetings';
+import { organizeMeeting } from '../meetings';
 import { MeetingReader, NoteList } from './MeetingReader';
 import { ReviewTools, SharedNotes } from './MeetingReview';
 import { MeetingActions } from './MeetingActions';
@@ -271,13 +272,15 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
     </SidePanel></>;
 }
 
-const labels = { discussion: '讨论要点', decisions: '决定', todos: '待办', candidates: '需求候选' };
+const labels = { discussion: '讨论和待确认的事', decisions: '决定', todos: '待办', candidates: '需求候选' };
 const unavailable = '这份纪要不存在或你没有查看权限。';
 export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: Side & { project: Project; noteId?: string | undefined; fromGroup?: GroupMinutes; onBack?: ()=>void; wps?: 'grant' | 'entry' | undefined }) {
   const [access, setAccess] = useState<{ viewerId?: string; members: MeetingMember[]; assigned: MeetingAction[] }>({ members: [], assigned: [] });
   const [trash,setTrash]=useState<Pick<MeetingNote,'id'|'title'>[]>([]);
   const [deleting,setDeleting]=useState<MeetingNote>();
   const [trashError,setTrashError]=useState('');
+  const [organizeError, setOrganizeError] = useState('');
+  const [accepted, setAccepted] = useState(false);
   const [changing,setChanging]=useState(false);
   const [extra,setExtra]=useState<{recipients:MeetingMember[];shared:SharedMinute[];assistant:boolean}>({recipients:[],shared:[],assistant:false});
   const [notes, setNotes] = useState<MeetingNote[]>([]);
@@ -319,6 +322,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
   useEffect(() => {
     const request = new AbortController();
     controller.current = request;
+    setBusy(false); setAccepted(false); setOrganizeError('');
     setSelected(undefined); setError(''); load();
     return () => request.abort();
   }, [load]);
@@ -349,19 +353,26 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
   };
   const organize = async () => {
     if (busy || !text.trim() || !title.trim() || text.length > 32000) return;
-    setBusy(true); setError('');
+    const signal = controller.current!.signal;
+    setBusy(true); setError(''); setOrganizeError('');
     try {
       if (fromGroup) {
-        const signal=controller.current?.signal;
         const current=await rd<GroupSummary>(groupPath(fromGroup.id),{signal});
         if (signal?.aborted) return;
         if (!current.canManage || current.id!==fromGroup.id || current.projectId!==project.id || current.version!==fromGroup.version) {
           throw Error('群组权限已变更，请返回群聊重新核对。');
         }
       }
-      const note = await post<MeetingNote>('/api/meetings', { title, text, projectId: project.id }, true);
+      const note = await organizeMeeting({ title, text, projectId: project.id }, signal, () => setAccepted(true));
+      if (signal.aborted) return;
       setSelected(note); setTitle(''); setText(''); setManualOpen(Boolean(fromGroup)); load();
-    } catch (e) { setError(message(e)); } finally { setBusy(false); }
+    } catch (e) {
+      if (signal.aborted) return;
+      setOrganizeError(e instanceof TypeError || (e instanceof RdApiError && e.status >= 500)
+        ? '暂时没收到整理结果。原文还在，重试会先查这次的进度。' : message(e));
+    } finally {
+      if (!signal.aborted) { setBusy(false); setAccepted(false); }
+    }
   };
   return <><main className="pane mainpane"><div className="main-head">
     {onBack && <button className="btn sm" disabled={busy} onClick={onBack}>返回群聊</button>}
@@ -383,18 +394,20 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
         <button type="button" className="notes-manual-toggle" aria-controls="manual-minutes" aria-expanded={manualOpen}
           disabled={busy} onClick={()=>setManualOpen(open=>!open)}>
           <WorkspaceIcon name="write" size={16}/>手动整理
-          <small>{text||title?'有未提交的草稿':side.speech?'粘贴记录或上传录音':'粘贴会议记录'}</small>
+          <small>{accepted?'正在整理':text||title?'有未提交的草稿':side.speech?'粘贴记录或上传录音':'粘贴会议记录'}</small>
           <WorkspaceIcon name="chevron" size={16}/>
         </button>}
       <div id="manual-minutes" hidden={!manualOpen}>
       {fromGroup && <p className="group-minute-notice">已选取「{fromGroup.title}」最近 {fromGroup.count} 条完整消息。只有你可以查看原文和纪要。</p>}
-      <label className="fl minutes-title">会议主题<input type="text" maxLength={100} value={title} onChange={e => setTitle(e.target.value)} placeholder="例如，订单筛选方案讨论" /></label>
-      <div className="composer minutes-body"><textarea rows={5} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" value={text} onChange={e => setText(e.target.value)} />
+      <label className="fl minutes-title">会议主题<input type="text" maxLength={100} readOnly={busy} value={title} onChange={e => { setTitle(e.target.value); setOrganizeError(''); }} placeholder="例如，订单筛选方案讨论" /></label>
+      <div className="composer minutes-body"><textarea rows={5} maxLength={32000} aria-label="会议原文" placeholder="粘贴会议记录，确认后整理" readOnly={busy} value={text} onChange={e => { setText(e.target.value); setOrganizeError(''); }} />
         <div className="cbar">{side.speech && <label className="btn sm">上传录音<input type="file" accept="audio/webm,audio/wav,audio/mp4,audio/ogg,audio/mpeg" disabled={busy} hidden onChange={e => {
           const file = e.target.files?.[0]; if (!file) return;
           setBusy(true); void transcribe(file, controller.current!.signal).then(t => setText(current => current + t)).catch(e => setError(message(e))).finally(() => setBusy(false));
-        }} /></label>}<span className="grow" /><Voice enabled={side.speech} onText={value => setText(t => t + value)} />
+        }} /></label>}<span className="grow" /><Voice enabled={side.speech && !busy} onText={value => setText(t => t + value)} />
         <button className="btn ink" disabled={busy || !title.trim() || !text.trim() || text.length > 32000} onClick={() => void organize()}>{busy ? '整理中…' : fromGroup ? '确认并整理为个人纪要' : '整理纪要'}</button></div></div>
+      {accepted && <p className="tip" role="status">已收到原文，正在整理决定和分工。完成后会存到“我的纪要”。</p>}
+      {organizeError && <p role="alert">{organizeError} <button className="btn sm" disabled={busy || !canEdit} onClick={() => void organize()}>重试</button></p>}
       {text.length > 32000 && <p role="alert">原文超过 32000 字，请精简后再整理。</p>}
       {!fromGroup && <div className="notes-manual-foot"><span>仅本人可见</span><PersonalMeetingLink/></div>}
       </div></section> :
@@ -404,12 +417,6 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
         <h3><WorkspaceIcon name="task" size={18}/>决定</h3>
         <ul>{selected.summary.decisions.map((decision,i) => <li key={i}>{decision}</li>)}</ul>
       </section>}
-      {selected.actions && selected.actions.length > 0 && <MeetingActions watch={extra.assistant&&canEdit?{projectId:project.id,noteId:selected.id}:undefined} viewerId={access.viewerId} members={access.members} key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={saved => {
-        // 旧纪要全部完成后不再出现在列表里，详情直接用保存结果更新。
-        if (saved) setSelected(note => note && { ...note, actions: note.actions?.map(item => item.id === saved.id ? saved : item) });
-        load();
-      }}
-        onTask={(action, design) => void draft.create(project.id, action.text, design, action.id)} />}
       {(Object.keys(labels) as (keyof typeof labels)[]).filter(key => key !== 'decisions' && (!selected.actions || key === 'discussion') && selected.summary[key].length > 0)
         .map(key => <section key={key} className="notes-points"><h3>{labels[key]}</h3>
         {key === 'candidates' && <p className="tip">只把选中的内容写进任务卡。请核对交什么、怎么验，确认后才开工。</p>}
@@ -417,10 +424,17 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
           {key === 'candidates' && <div className="acts"><button className="btn sm" disabled={draft.busy} onClick={() => void draft.create(project.id, row)}>整理成任务</button>
             <button className="btn sm" disabled={draft.busy} onClick={() => void draft.create(project.id, row, true)}>生成技术方案草稿</button></div>}</li>)}</ul>
       </section>)}
+      {selected.actions && selected.actions.length > 0 && <MeetingActions watch={extra.assistant&&canEdit?{projectId:project.id,noteId:selected.id}:undefined} viewerId={access.viewerId} members={access.members} key={selected.id} actions={selected.actions} canEdit={canEdit} drafting={draft.busy} onChanged={saved => {
+        // 旧纪要全部完成后不再出现在列表里，详情直接用保存结果更新。
+        if (saved) setSelected(note => note && { ...note, actions: note.actions?.map(item => item.id === saved.id ? saved : item) });
+        load();
+      }}
+        onTask={(action, design) => void draft.create(project.id, action.text, design, action.id)} />}
       {!selected.actions?.length && !Object.values(selected.summary).some(entries => entries.length) &&
         <p className="tip">没整理出要点或待办。可以切换到会议原文核对。</p>}
       </MeetingReader>}
-      {(error || draft.error) && <p role="alert">{error || draft.error} <button className="btn sm" onClick={load}>重试</button></p>}
+      {error && <p role="alert">{error} <button className="btn sm" onClick={load}>刷新列表</button></p>}
+      {draft.error && <p role="alert">任务草稿没生成。{draft.error} 请在原条目上重试。</p>}
     </div></div></main>
     <SidePanel {...side} title="我的纪要">
       {!fromGroup && <button type="button" className="notes-new" onClick={() => {

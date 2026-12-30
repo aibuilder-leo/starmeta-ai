@@ -128,6 +128,38 @@ it('workbench confirmation keeps the project on this origin and uses only the ho
   expect(await entry(bob)).toEqual({launch:null});
 });
 
+it('lets only the initiating WPS login check a slow import, without replaying the grant', async () => {
+  const { app, projectId, send, personalTranscript } = await webFixture(true, '', true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), {timeout:10000});
+  const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(send.mock.calls[0]![0].text)?.[1];
+  const bob = await enterpriseSession(app, 'bob'), alice = await enterpriseSession(app, 'alice');
+  const csrf = (await app.inject({url:'/rd-api/api/auth/me', cookies: bob})).json().csrfToken;
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  personalTranscript.mockImplementationOnce(async () => {
+    await hold;
+    return {status: 'ready', text: '主持人：周五复核账单。', truncated: true};
+  });
+  const start = await app.inject({method:'POST', url:'/rd-api/api/wps/meeting-import', cookies:bob,
+    payload: {projectId, confirmation}, headers: {'x-csrf-token': csrf, prefer:'respond-async',
+      'idempotency-key':randomUUID(), origin:'https://rd.example.test'}});
+  expect(start.statusCode, start.body).toBe(202);
+  expect(start.json()).toEqual({state:'pending',requestId:expect.any(String)});
+  const query = new URLSearchParams({projectId, requestId:start.json().requestId});
+  const poll = (cookies:typeof bob) => app.inject({url:'/rd-api/api/wps/meeting-status?' + query, cookies});
+  try {
+    expect((await poll(bob)).json()).toEqual(start.json());
+    expect([403,404]).toContain((await poll(alice)).statusCode);
+    expect((await poll(await enterpriseSession(app, 'bob'))).statusCode).toBe(404);
+  } finally { release(); }
+  await vi.waitFor(async () => expect((await poll(bob)).statusCode).toBe(200));
+  const result = await poll(bob);
+  expect(result.headers['cache-control']).toContain('no-store');
+  expect(result.json()).toMatchObject({saved:true, message: expect.stringContaining('只整理了其中一部分')});
+  expect(result.body).not.toContain('复核账单');
+  expect(personalTranscript).toHaveBeenCalledTimes(1);
+});
+
 it('主持人可用本场私信码导入个人转写，拒绝跨人、错场、重复和夹带凭证', async () => {
   const { app, service, projectId, meeting, send, hostTranscript } = await webFixture(true);
   await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1), { timeout: 10000 });
@@ -834,4 +866,68 @@ it('uses a verified group, not personal OAuth or project membership alone, and r
   expect(await bridge.groupHistory(caller,q,ok)).toBeUndefined();
   expect(result?.active()).toBe(false);
   expect(send).not.toHaveBeenCalled();
+});
+
+async function slowMeeting() {
+  const app = await fixture('primary', true);
+  app.meetings.mockResolvedValue({ meetings: [{ meetingId: 'slow', hostId: 'wps-bob', subject: '导出评审',
+    endedAt: Math.floor(Date.now() / 1000) + 5, resource: { kind: 'minutes', id: 'r' } }] });
+  await app.bridge.poll();
+  await vi.waitFor(() => expect(app.send).toHaveBeenCalledTimes(1));
+  const card = app.send.mock.calls[0]![0].meetingCard;
+  if (card?.state !== 'pending') throw new Error('missing meeting prompt');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const transcript = app.gateway.transcript = vi.fn<WpsTransport['transcript']>(async () => {
+    await gate;
+    return { text: '决定保留导出记录。', truncated: false };
+  });
+  const confirm = () => app.deliver('确认 ' + card.code, { messageId: 'slow-confirm' });
+  const received = confirm();
+  try {
+    await vi.waitFor(() => expect(app.ack).toHaveBeenCalledWith({ chatId: 'direct', messageId: 'slow-confirm' }));
+    expect(await received).toEqual([]);
+    expect(transcript).toHaveBeenCalledTimes(1);
+  } catch (error) {
+    release();
+    await received;
+    throw error;
+  }
+  return { app, confirm, release, transcript };
+}
+
+it('acknowledges a private meeting confirmation before transcription and handles other messages exactly once', async () => {
+  const { app, confirm, release, transcript } = await slowMeeting();
+  const { options: { chatDb } } = app;
+  try {
+    expect(chatDb.get('SELECT status FROM wps_receipts')).toEqual({ status: 'processing' });
+    expect(await confirm()).toEqual([]);
+    expect(await app.deliver('你好', { senderId: 'wps-alice', chatId: 'other' }))
+      .toEqual([{ id: 'wps-alice', target: 'user', text: '回复 你好' }]);
+    expect(app.db.get('SELECT 1 FROM meeting_notes')).toBeUndefined();
+  } finally { release(); }
+  await vi.waitFor(() => expect(app.send).toHaveBeenCalledTimes(3));
+  expect(app.send.mock.calls[2]![0]).toMatchObject({ id: 'wps-bob', target: 'user', text: expect.stringContaining('导出评审') });
+  expect(await confirm()).toEqual([]);
+  expect(transcript).toHaveBeenCalledTimes(1);
+  expect(app.db.all('SELECT title FROM meeting_notes')).toEqual([{ title: '导出评审' }]);
+  expect(chatDb.all('SELECT status FROM wps_receipts')).toEqual([{ status: 'completed' }, { status: 'completed' }]);
+});
+
+it.each(['revoke', 'stop'])('does not save or send a pending private summary after %s', async action => {
+  const { app, release } = await slowMeeting();
+  let stopping: Promise<void> | undefined;
+  try {
+    if (action === 'revoke') await app.setRole('viewer');
+    else {
+      let stopped = false;
+      stopping = app.bridge.stop().then(() => { stopped = true; });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(stopped).toBe(false);
+    }
+  } finally { release(); }
+  await stopping;
+  await vi.waitFor(() => expect(app.options.chatDb.get('SELECT status FROM wps_receipts')).toEqual({ status: 'revoked' }));
+  expect(app.send).toHaveBeenCalledTimes(1);
+  expect(app.db.get('SELECT 1 FROM meeting_notes')).toBeUndefined();
 });

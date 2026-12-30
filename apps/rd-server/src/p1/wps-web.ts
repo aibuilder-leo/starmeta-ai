@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { type CallerContext, WpsMeetingGrant, WpsMeetingGrantInfo, WpsMeetingGrantResult, WpsWebLogin, WpsWebSession, WpsWebStart } from '@starmeta-ai/contracts/rd';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { AuthError, readAuthCookie, type AuthSession } from '../auth';
+import type { WpsMeetingJobs } from './wps-meeting-jobs';
 import type { WpsPilotBridge } from './wps-pilot';
 
 const startPath = '/api/auth/wps/start';
@@ -78,7 +79,7 @@ export class WpsWebAuth {
     return { session, grants: this.sessions.get(session.tokenHash)?.proof.grants };
   }
 
-  register(app: FastifyInstance) {
+  register(app: FastifyInstance, meetingJobs: WpsMeetingJobs) {
     let checking: Promise<void> | undefined;
     const timer = setInterval(() => {
       if (!checking) checking = this.refresh().finally(() => { checking = undefined; });
@@ -141,9 +142,11 @@ export class WpsWebAuth {
       if (!input || req.url.includes('?') || req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw new AuthError('validation');
       this.prune();
       this.claim(input.code);
-      const result = await grants.submit(input, () => this.sessionActive(session));
-      if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
-      return WpsMeetingGrantResult.parse(result);
+      return meetingJobs.run(req, reply, session, input.projectId, async () => {
+        const result = await grants.submit(input, () => this.sessionActive(session));
+        if (!result || !this.sessionActive(session)) throw new AuthError('forbidden');
+        return WpsMeetingGrantResult.parse(result);
+      });
     });
   }
 
