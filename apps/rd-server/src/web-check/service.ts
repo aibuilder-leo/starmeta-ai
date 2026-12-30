@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ancillaryIndex, ContentHash, ErrorCodes, RdError, requestHash, WebMap, WebMapBody, WebRun, WebSurvey,
+import { ancillaryIndex, ContentHash, ErrorCodes, RdError, requestHash, webMapReadiness, WebMap, WebMapBody, WebRun, WebSurvey,
   type WebCheckCommand, type WebCheckView } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import { employeeProjectPermission } from '../p1/employee-project-permissions';
@@ -246,6 +246,11 @@ export class WebChecks {
         !body.scope.every(id => map.routes.some(r => r.id === id && (!repair || allowedPath(r, map.controls)))))) {
       throw new RdError(ErrorCodes.version_conflict, '提交、授权或地图已变化，请刷新或重新建图');
     }
+    if (body.action === 'run' && map) {
+      const { blocked } = webMapReadiness(map.samples);
+      if (body.scope.some(id => blocked.has(id)))
+        throw new RdError(ErrorCodes.not_ready, '所选路径在建图时受阻。请改选其他路径，或在预览可用后重新建图。');
+    }
     const run = WebRun.parse({ source: position.source, triggeredBy: trigger?.run.id, worker: this.image.split('@')[1],
       actor: operator(owner), projectId, employeeId, employeeRevision: granted.revision,
       environment: granted.environment, mapRevision: map?.revision, scope: body.action === 'run' ? body.scope : [], sha,
@@ -372,11 +377,9 @@ export class WebChecks {
         this.store.setSetting(mapKey(key, draft.revision), draft);
         this.store.setSetting(key, { ...this.index(key), map: draft.revision });
         delete run.survey;
-        run.status = 'draft';
-        const captured = samples.filter(w => w.outcome !== 'blocked').length;
-        const mismatches = samples.filter(w => w.outcome === 'fail').length;
-        run.message = `已实拍 ${captured} / ${routes.length} 条候选路径。` +
-          (mismatches ? `其中 ${mismatches} 条与推测的预期不符，请先核对产品约定。` : '请选出要检查的路径，核对预期结果。');
+        const readiness = webMapReadiness(samples);
+        run.status = readiness.status;
+        run.message = readiness.message;
       }
     } catch (error) {
       run.status = controller.signal.aborted ? 'stopped' : 'blocked';

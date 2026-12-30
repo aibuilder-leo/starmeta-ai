@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ancillaryIndex, type WebCheckView, type WebWalk } from '@starmeta-ai/contracts/rd/browser';
+import { ancillaryIndex, webMapReadiness, type WebCheckView, type WebWalk } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { Dialog } from '../ui';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
@@ -38,6 +38,10 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
   const map = !run?.outline && !run?.survey && (!run || run.mapRevision === view?.map?.revision) ? view?.map : undefined;
   const survey = run?.survey ?? map;
   const auxiliary = survey?.site && ancillaryIndex(survey.site.entry);
+  const preview = webMapReadiness(map?.samples);
+  const canWalk = (item: Item) => !!item.route && !preview.blocked.has(item.id);
+  const hasPaths = !!map && !auxiliary && map.routes.some(r => !preview.blocked.has(r.id));
+  const banner = run?.status === 'draft' && preview.blocked.size ? preview : run;
   const blockedEntry = !survey && run?.status === 'blocked' && run.passes.find(p => p.phase === 'discover')?.entry;
   const recorded = map?.sha ?? run?.sha;
   const stale = view?.sha && recorded && view.sha !== recorded;
@@ -58,8 +62,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
   const phase = shown && (proposed ? '候选 ' + proposed.attempt + ' · 未合入' :
     shown.phase === 'replay' ? '独立复现' : shown.phase === 'preview' ? '建图实拍' : '基线走查');
   const enabled = !!view?.enabled && !historyId && !pending && !busy && !!actor;
-  const executable = enabled && !auxiliary;
-  const available = filtered.filter(item => item.route);
+  const available = filtered.filter(canWalk);
   const statusesInMap = (Object.keys(states) as Item['status'][]).filter(k => items.some(i => i.status === k));
   const identifier = map?.revision ?? (survey ? run?.id : undefined);
 
@@ -106,8 +109,8 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
         </select>}
         {historyId ? <button onClick={() => history('')}>回到最新</button> :
           busy ? <button disabled={pending} onClick={() => void apply('stop')}>停止本次运行</button> :
-          <><button className={!map ? 'wc-primary' : ''} disabled={!enabled} onClick={() => open('discover')}>{survey || run?.outline ? '重新建图' : '自动建图'}</button>
-            {map && !auxiliary && <button className="wc-primary" disabled={!executable || !selection.length} onClick={() => open('run')}>
+          <><button className={!hasPaths ? 'wc-primary' : ''} disabled={!enabled} onClick={() => open('discover')}>{survey || run?.outline ? '重新建图' : '自动建图'}</button>
+            {hasPaths && <button className="wc-primary" disabled={!enabled || !selection.length} onClick={() => open('run')}>
               走查所选路径{selection.length ? ' · ' + selection.length : ''}</button>}</>}
       </div>
     </div>
@@ -120,8 +123,8 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
       {new Date(view.follow.until).toLocaleTimeString('zh-CN')} 到期
       <button disabled={pending} onClick={() => void apply('unfollow')}>关闭变更复查</button>
     </div>}
-    {run && <div className="wc-bar" role="status">{run.triggeredBy && <span>变更触发</span>}<b data-state={auxiliary ? 'restricted' : run.status}>{auxiliary ? '历史辅助页面' : statuses[run.status]}</b>
-      {auxiliary ? '该记录仅涉及文档、宣传页或示例，不能代表产品功能。请重新建图。' : run.message}
+    {run && banner && <div className="wc-bar" role="status">{run.triggeredBy && <span>变更触发</span>}<b data-state={auxiliary ? 'restricted' : banner.status}>{auxiliary ? '历史辅助页面' : statuses[banner.status]}</b>
+      {auxiliary ? '该记录仅涉及文档、宣传页或示例，不能代表产品功能。请重新建图。' : banner.message}
       <code title={run.sha}>基线 {short(run.sha)}</code>{view?.sha && view.sha !== run.sha && <span>历史提交</span>}</div>}
     {totals.some(t => t.run.id !== run?.id) && <details className="wc-scope wc-coverage" key={run?.id}>
       <summary><strong>同版累计通过 {totals.filter(t => t.passed).length} / {map?.routes.length}</strong>
@@ -168,7 +171,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
               placeholder="搜索路径" onChange={e => search(e.target.value)}/></label>
           </div>
         </div>
-        <PathGraph project={project} items={filtered} active={active} tree={mode === 'tree'} enabled={executable}
+        <PathGraph project={project} items={filtered} active={active} tree={mode === 'tree'} selectable={item => enabled && !auxiliary && canWalk(item)}
           selection={selection} onSelect={select} onFocus={id => {
             pick(id); play(undefined);
             if (panel.current && panel.current.offsetWidth >= (panel.current.parentElement?.clientWidth ?? Infinity) - 2)
@@ -177,7 +180,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
         <div className="wc-foot">
           <span><WorkspaceIcon name="review" size={15}/><code title={recorded}>{short(recorded ?? '')}</code>
             {map ? '· 地图 ' + short(map.revision) : '· 浏览器实拍'}</span>
-          {map && !historyId && !auxiliary ? <button className="wc-link" disabled={!enabled || !selection.length && !available.length}
+          {hasPaths && !historyId ? <button className="wc-link" disabled={!enabled || !selection.length && !available.length}
             onClick={() => select(selection.length ? [] : available.slice(0, 5).map(r => r.id))}>
             {selection.length ? '取消选择' : available.length > 5 ? '选前 5 条' : '选择全部'}</button> :
             <small>{survey.controls.length} 个控件</small>}
@@ -188,7 +191,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
           <div className="wc-detail-actions">
             <button className="wc-link" onClick={() => document.getElementById('wc-evidence')?.scrollIntoView({ block: 'start' })}>
               <WorkspaceIcon name="note" size={15}/>验证证据</button>
-            {active.route && !historyId && !auxiliary && <button disabled={!enabled} onClick={() => { select([active.id]); open('run'); }}>走查这条路径</button>}
+            {canWalk(active) && !historyId && !auxiliary && <button disabled={!enabled} onClick={() => { select([active.id]); open('run'); }}>走查这条路径</button>}
           </div></> : <p>选择路径查看实拍与操作。</p>}
       </section>
     </div>}
@@ -198,7 +201,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
       <div className="wc wc-confirm">
         {sheet === 'sources' && survey ? <>
           {map ? <>
-            <p>本版收录 {map.routes.length} 条可执行路径。模型原始建议可能包含未采纳项。</p>
+            <p>本版收录 {map.routes.length} 条候选路径。{preview.blocked.size > 0 && `其中 ${preview.blocked.size} 条受阻，只能回看。`}模型原始建议可能包含未采纳项。</p>
             <details><summary>查看模型原始建议</summary><p>{map.discovery.summary}</p></details>
           </> : <p>当前仅展示浏览器观察，尚未得到可执行的模型路径。</p>}
           <code>{survey.preview} · {survey.site?.entry ?? survey.entryPath} · {recorded}</code>

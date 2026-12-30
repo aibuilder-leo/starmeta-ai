@@ -45,13 +45,13 @@ function Branches({ children, current }: { children: ReactNode; current?: string
 
 type Props = {
   project: { id: string; name: string }; items: Item[]; active?: Item; tree: boolean;
-  enabled: boolean; selection: string[]; onSelect(ids: string[]): void; onFocus(id: string): void;
+  selectable(item: Item): boolean; selection: string[]; onSelect(ids: string[]): void; onFocus(id: string): void;
 };
-export function PathGraph({ project, items, active, tree, enabled, selection, onSelect, onFocus }: Props) {
+export function PathGraph({ project, items, active, tree, selectable, selection, onSelect, onFocus }: Props) {
   const art = (item: Item) => {
     const chosen = selection.includes(item.id);
     return <div key={item.id} className="wc-path" data-active={active?.id === item.id}>
-      {item.route && enabled && <input type="checkbox" checked={chosen} aria-label={'走查 ' + item.title}
+      {selectable(item) && <input type="checkbox" checked={chosen} aria-label={'走查 ' + item.title}
         disabled={!chosen && selection.length >= 5}
         onChange={e => onSelect(e.target.checked ? [...selection, item.id] : selection.filter(id => id !== item.id))}/>}
       <button onClick={() => onFocus(item.id)} aria-pressed={item.id === active?.id}>

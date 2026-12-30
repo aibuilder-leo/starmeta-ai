@@ -62,6 +62,25 @@ export const WebWalk = z.strictObject({
   (w.outcome === 'pass') === w.frames.at(-1)!.observations.every(o => o.ok) && w.denied === 0,
 '结论与实际断言或副作用不符');
 export type WebWalk = z.infer<typeof WebWalk>;
+
+// The map's preview is stable across later attempts. A failed assertion is
+// still reproducible. Older maps without previews keep their existing scope.
+export function webMapReadiness(samples: Pick<WebWalk, 'route' | 'outcome' | 'denied'>[] = []) {
+  const unavailable = samples.filter(w => w.outcome === 'blocked');
+  const blocked = new Set(unavailable.map(w => w.route));
+  const captured = samples.length - unavailable.length;
+  if (!captured && unavailable.length) {
+    const reason = unavailable.every(w => w.denied > 0) ? '隔离浏览器拦截了写请求。请提供不依赖写请求的只读预览，再重新建图。' :
+      '请查看各路径的受阻步骤，核对隔离预览和测试身份后重新建图。';
+    return { blocked, status: 'blocked' as const, message: `全部 ${samples.length} 条候选路径受阻，暂时无法走查。${reason}` };
+  }
+  const mismatches = samples.filter(w => w.outcome === 'fail').length;
+  const message = `已实拍 ${captured} / ${samples.length} 条候选路径。` +
+    (blocked.size ? `${blocked.size} 条受阻，只能回看。` : '') +
+    (mismatches ? `${mismatches} 条与推测的预期不符，请先核对产品约定。` : '请选出要检查的路径，核对预期结果。');
+  return { blocked, status: 'draft' as const, message };
+}
+
 // Discovery observations have no verdict. They remain available when inference fails.
 const observation = WebFrame.refine(f => !f.observations.length, '探索现场没有验收结论');
 export const WebScene = z.strictObject({
