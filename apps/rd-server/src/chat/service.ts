@@ -1,3 +1,4 @@
+import { meetingRequest, type MeetingRequest } from './meeting-query';
 import { asksHistory, type PersonalHistory } from './history-tool';
 import { asksWps, type PersonalWps } from './wps-tool';
 import { measureCall } from '../operations-metrics';
@@ -66,6 +67,7 @@ interface PrivateReads {
 export interface ChatRun extends PrivateReads {
   /** Server-side, extended read-only research turn. */
   discovery?: boolean;
+  meetings?: MeetingRequest;
   employeeId?: string;
   modelTaskId?: string;
   chatId: string;
@@ -278,17 +280,20 @@ export class ChatService {
       const references = employeeId ? await this.search?.(employeeId, turn.text, signal) : undefined;
       const system = employeeId ? (this.persona?.(employeeId) ?? '') + (references?.context ?? '') : undefined;
       if (!allowed()) throw new Error('chat.revoked');
+      const personal = !employeeId && !draft && !handoff;
+      // Only the signed-in web assistant receives both private capabilities.
+      const meetings = personal && history && wps ? meetingRequest(turn.text) : undefined;
       await measureCall(this.db, employeeId ? 'private_chat' : 'chat', () => this.runtime.run({
         chatId: id,
         ...(employeeId ? { employeeId } : {}),
-        ...(!employeeId && !draft && !handoff && history && asksHistory(turn.text)
+        ...(personal && !meetings && history && asksHistory(turn.text)
           ? {history:async (op, valid) => {
             if (!live()) return;
             const result = await history(op, () => live() && valid());
             current = result?.active;
             if (allowed()) return result;
-          }} : !employeeId && !draft && !handoff && wps && asksWps(turn.text)
-            ? {wps:async (op)=>{ signal.throwIfAborted(); return allowed()?wps(op):undefined; }} : {}),
+          }} : personal && wps && (meetings || asksWps(turn.text))
+            ? {...(meetings ? {meetings} : {}), wps:async (op)=>{ signal.throwIfAborted(); return allowed()?wps(op):undefined; }} : {}),
         text: turn.text,
         signal,
         ...(system ? { system } : {}),

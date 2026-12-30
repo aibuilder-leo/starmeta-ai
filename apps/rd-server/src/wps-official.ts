@@ -157,23 +157,44 @@ export class OfficialWpsClient implements WpsClient {
         return name?{status:'ready',text:name,truncated:false}:{status:'empty'};
       }
       if(op.kind==='meetings'){
-        const end=Math.floor(this.now()/1000),start=end-op.days*86400;
+        const now = Math.floor(this.now()/1000);
+        const last = op.through ? Date.parse(op.through+'T23:59:59+08:00')/1000 : now;
+        const start = last - op.days * 86400 + (op.through ? 1 : 0);
+        const end = Math.min(now, last);
+        if (!Number.isSafeInteger(start) || start <= 0 || start >= end) return {status:'unavailable'};
         const page=await this.cli(token,'GET',`/v7/meetings?end_time=${end}&page_size=20&start_time=${start}`,
           ['meeting','list','--start',String(start),'--end',String(end)]);
         if(!Array.isArray(page.items))return {status:'unavailable'};
-        const rows=page.items.slice(0,20).flatMap(item=>{
-          const m=object(item),id=WpsResourceId.safeParse(m?.id).data;
-          return id?[{id,title:typeof m?.subject==='string'?m.subject.slice(0,160):'',end:Number(m?.end_time)||null}]:[];
-        });
-        return rows.length?{status:'ready',text:JSON.stringify(rows),truncated:!!page.next_page_token}:{status:'empty'};
+        const rows = [];
+        let truncated = !!page.next_page_token || !!page.has_more || page.items.length > 20;
+        // Brief records can omit timestamps. Only look up IDs from this delegated page.
+        // Bound concurrent CLIs and stop scheduling details before the gateway RPC timeout.
+        const deadline = Date.now() + 30000;
+        for (let offset = 0; offset < Math.min(20, page.items.length); offset += 4) {
+          const batch = await Promise.all(page.items.slice(offset,offset+4).map(async item => {
+            const m = object(item), id = WpsResourceId.safeParse(m?.id).data;
+            if (!id) return;
+            let started = Number(m?.start_time) || null, ended = Number(m?.end_time) || null;
+            if (!started && !ended && Date.now() < deadline) {
+              const detail = await this.get('/v7/meetings/'+encodeURIComponent(id),token,'resource',true).catch(()=>undefined);
+              if (detail?.id === id) {
+                started = Number(detail.start_time) || null;
+                ended = Number(detail.end_time) || null;
+              }
+            }
+            const at = started ?? ended;
+            if (at && (at < start || at > end)) return;
+            return {id, title:typeof m?.subject==='string'?m.subject.slice(0,160):'', start:started, end:ended};
+          }));
+          for (const row of batch) {
+            if (row) rows.push(row);
+            else truncated = true;
+          }
+        }
+        if (!rows.length && truncated) return {status:'unavailable'};
+        return rows.length ? {status:'ready', text:JSON.stringify(rows), truncated} : {status:'empty'};
       }
-      for(const kind of ['minutes','recordings'] as const){
-        const ids=await this.meetingParts(op.meetingId,kind,token,true);
-        if(!ids.length)continue;
-        const {text,truncated}=await this.joinTranscript(op.meetingId,kind,ids,token,true);
-        if(text)return {status:'ready',text,truncated};
-      }
-      return {status:'empty'};
+      return await this.personalCopy(token,op.meetingId,true);
     } catch(error) {
       return {status:error instanceof MeetingPermissionError?'forbidden':'unavailable'};
     }
@@ -191,12 +212,17 @@ export class OfficialWpsClient implements WpsClient {
     Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result']> {
     const meeting = await this.endedMeeting(meetingId,new Set([hostId]));
     if (!meeting || meeting.endedAt!==endedAt || !await this.sameHost(token,hostId)) return {status:'identity'};
+    return this.personalCopy(token,meetingId,false);
+  }
+
+  private async personalCopy(token:string, meetingId:string, cli:boolean):
+    Promise<z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result']> {
     let forbidden=false, pending=false;
     for (const kind of ['minutes','recordings'] as const) {
       try {
-        const ids=await this.meetingParts(meetingId,kind,token);
+        const ids=await this.meetingParts(meetingId,kind,token,cli);
         if (!ids.length) continue;
-        const {text,truncated}=await this.joinTranscript(meetingId,kind,ids,token);
+        const {text,truncated}=await this.joinTranscript(meetingId,kind,ids,token,cli);
         if (text) return {status:'ready',text,truncated};
         pending=true;
       } catch(error) {

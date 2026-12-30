@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { ChatService, openChatDatabase } from '../src/chat/service';
 import { expect,it,vi } from 'vitest';
 import { wpsContext } from '../src/chat/wps-tool';
 import { OfficialWpsClient } from '../src/wps-official';
@@ -30,4 +32,50 @@ it.runIf(process.env.WPS_CLI_TEST_BINARY)('exercises the installed CLI against a
   expect(await client.personalCli('test-user',{kind:'meetings',days:7})).toMatchObject({text:expect.stringContaining('Example')});
   expect(await client.personalCli('test-user',{kind:'document',fileId:'123'})).toMatchObject({text:'资料'});
   expect(await client.personalCli('test-user',{kind:'transcript',meetingId:'m'})).toMatchObject({text:'会议'});
+});
+
+it('routes recent meeting questions without a provider name to the signed-in owner, never to another tool', async () => {
+  const db = openChatDatabase(':memory:');
+  const read = vi.fn().mockResolvedValue({status:'ready', text:JSON.stringify([{id:'m',title:'例会',end:Math.floor(Date.now()/1000)-60}]), truncated:false});
+  const history = vi.fn();
+  const decide = vi.fn(plan({kind:'me'}));
+  const chat = new ChatService(db, {run:async ({text,wps,history:notes,meetings,emit,signal}) => {
+    if (notes) { emit('saved'); return; }
+    if (!wps) { emit('plain'); return; }
+    emit(JSON.stringify(await wpsContext(text,wps,decide,signal,meetings)));
+  }}, () => false);
+  async function ask(text:string, employeeId:string|null=null, web=true) {
+    const {id} = chat.create('owner','studio',employeeId);
+    chat.send('owner',id,{text,requestId:randomUUID()},()=>true,undefined,undefined,undefined,
+      {wps:read, ...(web ? {history} : {})});
+    await new Promise<void>(done => setImmediate(done));
+    const turn=chat.get('owner',id).turns[0]!;
+    expect(turn.state).toBe('completed');
+    return turn.reply;
+  }
+  try {
+    for (const [question,days] of [['我最近有哪些会议',7],['最近我开了哪些会？',7],['帮我看看我最近的会议',7],
+      ['我最近参加了什么会议',7],['列出我近 30 天的会议',30],['最近一周我有哪些会议？',7]] as const) {
+      read.mockClear();
+      const answer=await ask(question);
+      expect(read,question).toHaveBeenCalledExactlyOnceWith({kind:'meetings',days});
+      expect(answer).toContain('例会');
+    }
+    expect(decide).not.toHaveBeenCalled();
+    read.mockClear();
+    read.mockResolvedValueOnce({status:'empty'});
+    expect(await ask('查我上周的WPS会议纪要，有哪些决定？')).toContain('WPS');
+    expect(read).toHaveBeenCalledExactlyOnceWith({kind:'meetings',days:7,through:expect.any(String)});
+    expect(await ask('查我上周保存的WPS会议纪要，有哪些决定？')).toBe('saved');
+    expect(await ask('我上周的 WPS 会议纪要有哪些决定', 'employee')).toBe('plain');
+    read.mockClear();
+    expect(await ask('我最近有哪些会议纪要')).toBe('saved');
+    expect(await ask('我最近有哪些会议','employee')).toBe('plain');
+    expect(await ask('我最近有哪些会议',null,false)).toBe('plain');
+    for(const text of ['明天有哪些会议','同事最近有哪些会议','安排我最近的会议','如何组织会议','我最近有哪些会议室',
+      '我最近有哪些飞书会议','我最近有哪些会议？把内容发给同事','我最近有哪些会议的转写','近90天有哪些会议'])
+      expect(await ask(text), text).toBe('plain');
+    expect(read).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+  } finally { await chat.close(); db.raw.close(); }
 });

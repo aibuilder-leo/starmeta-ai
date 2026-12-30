@@ -6,6 +6,10 @@ import {
 it('accepts only bounded personal WPS reads with no caller-selected CLI arguments or credentials', () => {
   const command = WpsGatewayRpc.cliRead.input.shape.operation;
   expect(command.parse({kind:'me'})).toEqual({kind:'me'});
+  const dated = {kind:'meetings', days:7, through:'2026-12-27'};
+  expect(command.parse(dated)).toEqual(dated);
+  for (const change of [{through:'2026-02-30'}, {days:0}, {hostId:'other'}, {includeTranscript:true}])
+    expect(command.safeParse({...dated,...change}).success).toBe(false);
   for(const op of [{kind:'send'}, {kind:'me',token:'extra'}, {kind:'document',fileId:'../x'},
     {kind:'meetings',days:61}, {kind:'transcript',meetingId:'abc',args:['--token-type','app']}])
     expect(command.safeParse(op).success).toBe(false);
