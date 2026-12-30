@@ -4,10 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const { chromium } = createRequire('/app/apps/rd-server/package.json')('playwright-core');
-const plan = JSON.parse(inflateRawSync(Buffer.from(process.argv[2], 'base64url'), { maxOutputLength: 65536 }));
+let plan;
 const origin = 'http://127.0.0.1:5173';
-if (!/^\/(?:#\/[a-z0-9_/?=&.-]{0,96})?$/i.test(plan.entry)) throw Error('entry');
+
 const sensitive = /password|api.?key|secret|access.?token|authorization|bearer\s|private.?key|cookie|密码|令牌|密钥|验证码|凭证|手机号|邮箱|[\w.-]+@[\w.-]+\.\w+/i;
 const risk = /删除|移除|发送|提交|购买|支付|充值|保存|部署|发布|合并|确认|执行|派发|授权|注册|登录|登出|退出|邀请|上传|下载|清[空除]|同步|绑定|重置|注销|启用|停用|审批|通过申请|归档|撤销|新建群组|接入项目|新建项目|创建项目|分享|反馈|保存|重试|重新运行|\b(delete|remove|destroy|clear|submit|send|publish|buy|pay|order|checkout|save|install|deploy|merge|upload|download|login|logout|register|invite|sync|confirm|sign in|sign out|share|archive|reset|approve|purchase)\b/i;
 const text = s => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -17,7 +16,7 @@ const isUnsafe = el => el.evaluate(node => ({
   private: node.tagName === 'INPUT' && /^(password|email|file|tel|hidden)$/i.test(node.type) ||
     !!node.closest('[autocomplete*="password"],[autocomplete="one-time-code"]'),
   other: node.tagName === 'A' && (node.origin !== node.ownerDocument.location.origin || node.hasAttribute('download') || node.target === '_blank'),
-  id: [node.getAttribute('name'), node.id, node.getAttribute('title'), node.getAttribute('aria-label')].join(' '),
+  id: [node.getAttribute('name'), node.getAttribute('data-action'), node.id, node.getAttribute('title'), node.getAttribute('aria-label')].join(' '),
 }));
 async function deniedControl(el, name) {
   const flags = await isUnsafe(el);
@@ -25,18 +24,28 @@ async function deniedControl(el, name) {
     sensitive.test(flags.id) || risk.test(flags.id);
 }
 const roles = /^(button|link|tab|textbox|combobox|checkbox|radio|switch|spinbutton|searchbox|status)$/;
-async function inventory(page) {
+// The accessibility snapshot is YAML. Names can be JSON strings, plain
+// scalars or quoted together with the role. Validate any fallback against
+// the original element and require a unique accessible name on the page.
+export async function inventory(page) {
   const items = await page.locator('button:visible, a[href]:visible, input:visible, textarea:visible, select:visible, output:visible, [role]:visible, [contenteditable="true"]:visible').all();
   const controls = [];
   for (const el of items.slice(0, 180)) {
-    const row = (await el.ariaSnapshot({ timeout: 1200 })).split('\n')[0];
-    const match = /^- (\w+)(?: "((?:\\.|[^"])*)")?/.exec(row);
+    const row = (await el.ariaSnapshot({ timeout: 1200 })).split('\n')[0].replace(/^- /, '');
+    const scalar = row.startsWith("'") ? row.slice(1).replaceAll("''", "'") : row;
+    const match = /^(\w+)(?: ("(?:\\.|[^"])*"))?/.exec(scalar);
     if (!match || !roles.test(match[1])) continue;
     const role = match[1];
-    const label = text(match[2]?.replaceAll('\\"', '"') || await el.getAttribute('placeholder'));
+    let label = '';
+    try { if (match[2]) label = text(JSON.parse(match[2])); } catch { /* use the exact control label */ }
+    if (!label) label = text(await el.evaluate(node => node.getAttribute('aria-label') ||
+      node.getAttribute('placeholder') || (['button', 'link', 'tab'].includes(node.getAttribute('role')) ||
+        ['BUTTON', 'A'].includes(node.tagName) ? node.innerText : node.type === 'button' ? node.value : '')));
     const unnamed = !label && ['textbox', 'searchbox', 'spinbutton', 'status', 'combobox'].includes(role);
     const name = label || (unnamed ? '唯一未命名控件 · ' + role : '');
-    if (!name || name.length > 120 || sensitive.test(name) || await find(page, { role, name, unnamed }).count() !== 1) continue;
+    if (!name || name.length > 120 || sensitive.test(name)) continue;
+    const located = find(page, { role, name, unnamed });
+    if (await located.count() !== 1 || await located.and(el).count() !== 1) continue;
     const control = { key: 'c' + (controls.length + 1), role, name, blocked: await deniedControl(el, name) };
     if (unnamed) control.unnamed = true;
     if (role === 'status' || !await el.isEnabled() || await el.evaluate(node => node.readOnly === true)) control.readOnly = true;
@@ -169,28 +178,39 @@ async function walk(browser, path) {
   return { id: randomUUID(), variant: path.variant, route: path.id, frames, outcome, note, denied: stats.denied };
 }
 
-let browser;
-try {
-  for (let n = 0; n < 88; n++) {
-    const res = await fetch(origin, { redirect: 'manual', signal: AbortSignal.timeout(1000) }).catch(() => undefined);
-    if (res) { await res.body?.cancel(); if (res.ok) break; }
-    if (n === 87) throw Error('preview');
-    await delay(500);
-  }
-  if (plan.preview === 'dev') await delay(6500);
-  browser = await chromium.launch({ args: ['--disable-dev-shm-usage', '--disable-background-networking'] });
-  const { context, page, stats } = await open(browser);
-  const controls = plan.paths.length ? [] : await inventory(page);
-  const entry = await frame(page, '打开隔离预览');
-  const labels = (await page.locator('body').innerText()).split('\n').map(text)
-    .filter(s => s && s.length <= 110 && !sensitive.test(s) && !/[a-z0-9_-]{32,}|(?:\/home|\/Users|\/workspace)\//i.test(s))
-    .join('\n').slice(0, 1200);
-  if (stats.noAccess) throw Error('identity');
-  if (stats.denied) throw Error('write');
-  await context.close();
-  const walks = [];
-  for (const path of plan.paths) walks.push(await walk(browser, path));
-  process.stdout.write(JSON.stringify({ browser: 'Chromium ' + browser.version(), controls, labels, entry, walks }));
-} catch (error) {
-  process.stdout.write(JSON.stringify({ error: ['identity', 'write', 'preview'].includes(error.message) ? error.message : 'browser' }));
-} finally { await browser?.close(); }
+async function main() {
+  const { chromium } = createRequire('/app/apps/rd-server/package.json')('playwright-core');
+  plan = JSON.parse(inflateRawSync(Buffer.from(process.argv[2], 'base64url'), { maxOutputLength: 65536 }));
+  if (!/^\/(?:#\/[a-z0-9_/?=&.-]{0,96})?$/i.test(plan.entry)) throw Error('entry');
+  let browser;
+  try {
+    for (let n = 0; n < 88; n++) {
+      const res = await fetch(origin, { redirect: 'manual', signal: AbortSignal.timeout(1000) }).catch(() => undefined);
+      if (res) {
+        await res.body?.cancel();
+        if ([401, 403].includes(res.status)) throw Error('identity');
+        if (res.ok) break;
+      }
+      if (n === 87) throw Error('preview');
+      await delay(500);
+    }
+    if (plan.preview === 'dev') await delay(6500);
+    browser = await chromium.launch({ args: ['--disable-dev-shm-usage', '--disable-background-networking'] });
+    const { context, page, stats } = await open(browser);
+    const controls = plan.paths.length ? [] : await inventory(page);
+    const entry = await frame(page, '打开隔离预览');
+    const labels = (await page.locator('body').innerText()).split('\n').map(text)
+      .filter(s => s && s.length <= 110 && !sensitive.test(s) && !/[a-z0-9_-]{32,}|(?:\/home|\/Users|\/workspace)\//i.test(s))
+      .join('\n').slice(0, 1200);
+    if (stats.noAccess) throw Error('identity');
+    if (stats.denied) throw Error('write');
+    await context.close();
+    const walks = [];
+    for (const path of plan.paths) walks.push(await walk(browser, path));
+    process.stdout.write(JSON.stringify({ browser: 'Chromium ' + browser.version(), controls, labels, entry, walks }));
+  } catch (error) {
+    process.stdout.write(JSON.stringify({ error: ['identity', 'write', 'preview'].includes(error.message) ? error.message : 'browser' }));
+  } finally { await browser?.close(); }
+}
+
+if (import.meta.main) await main();

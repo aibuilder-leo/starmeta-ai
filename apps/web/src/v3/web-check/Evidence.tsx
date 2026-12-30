@@ -116,6 +116,11 @@ export function Receipts({ run, onWalk }: { run: WebRun; onWalk: (walk: WebWalk)
     </div>)}
     <details><summary>模型回执与运行版本 · {run.calls.length} 次调用</summary>
       <p>运行 {run.id} · 员工 {run.employeeId} / {run.employeeRevision} · 环境 {run.environment}</p>
+      {run.worker && <p>浏览器镜像 {run.worker}</p>}
+      {run.triggeredBy && <p>变更复查授权来自运行 {run.triggeredBy}</p>}
+      {run.passes.map(p => <div key={p.id} className="wc-call"><strong>{phases[p.phase]} · {p.browser}</strong>
+        <p>{at(p.startedAt)} 至 {at(p.endedAt)} · 拦截写入 {p.walks.reduce((n, w) => n + w.denied, 0)} 次</p>
+        <p>隔离环境 {p.sandbox}</p><p>提交 {p.sha}</p><code>检出包 {p.snapshot}</code></div>)}
       {run.calls.map(c => <div key={c.id} className="wc-call"><strong>{roles[c.role]} · {c.receipt.model}</strong>
         <p>{c.summary}</p><small>会话 {c.id} · 请求 {c.receipt.requestId} · {at(c.at)}</small>
         <p>{c.usage ? '输入 ' + c.usage.input + ' / 输出 ' + c.usage.output + ' 词元' : '未返回用量'} · {c.usage?.costMilli == null ? '无计价回执' : c.usage.costMilli + ' 毫'}</p>

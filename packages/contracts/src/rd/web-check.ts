@@ -62,7 +62,7 @@ export const WebCandidate = z.strictObject({
 export const WebRun = z.strictObject({
   id: z.uuid(), requestId: z.uuid(), projectId: label, actor: label, employeeId: label, employeeRevision: label, sha: GitCommitSha, environment: ContentHash,
   mapRevision: ContentHash.optional(), scope: z.array(routeId).max(10), repair: z.boolean(),
-  source: z.enum(['checkout', 'github']).optional(), triggeredBy: z.uuid().optional(),
+  source: z.enum(['checkout', 'github']).optional(), triggeredBy: z.uuid().optional(), worker: ContentHash.optional(),
   startedAt: stamp, endedAt: stamp.optional(), status: z.enum(['running', 'draft', 'passed', 'reproduced', 'review', 'blocked', 'stopped', 'failed']),
   message: value, passes: z.array(WebPass).max(5), calls: z.array(WebCall).max(24), candidates: z.array(WebCandidate).max(3),
 });

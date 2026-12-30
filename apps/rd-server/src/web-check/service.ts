@@ -241,7 +241,8 @@ export class WebChecks {
         !body.scope.every(id => map.routes.some(r => r.id === id)))) {
       throw new RdError(ErrorCodes.version_conflict, '提交、授权或地图已变化，请刷新或重新建图');
     }
-    const run = WebRun.parse({ source: position.source, triggeredBy: trigger?.run.id, actor: operator(owner), projectId, employeeId, employeeRevision: granted.revision,
+    const run = WebRun.parse({ source: position.source, triggeredBy: trigger?.run.id, worker: this.image.split('@')[1],
+      actor: operator(owner), projectId, employeeId, employeeRevision: granted.revision,
       environment: granted.environment, mapRevision: map?.revision, scope: body.action === 'run' ? body.scope : [], sha,
       id: randomUUID(), requestId: body.requestId, repair, startedAt: now(), status: 'running', message: '核对授权和执行环境',
       calls: [], passes: [], candidates: [] });

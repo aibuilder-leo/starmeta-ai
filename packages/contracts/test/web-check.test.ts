@@ -9,7 +9,7 @@ describe('Web 项目走查', () => {
     expect(WebCheckCommand.parse({ ...run, follow: true })).toMatchObject({ follow: true });
     expect(WebCheckCommand.parse({ action: 'unfollow', requestId: run.requestId, runId: crypto.randomUUID() })).toBeTruthy();
     for (const patch of [{ employeeId: undefined }, { scope: [] }, { scope: ['w2', 'w2'] }, { confirmed: false }, { sha: 'main' },
-      { follow: 1 }, { scope: ['w1', 'w2', 'w3', 'w4', 'w5', 'w6'] }, { revision: 'current' }, { url: 'https://example.org' }, { model: 'fake' }, { cookie: 'x' }, { repair: undefined }])
+      { follow: 1 }, { scope: ['w1', 'w2', 'w3', 'w4', 'w5', 'w6'] }, { revision: 'current' }, { url: 'https://example.org' }, { worker: hash }, { model: 'fake' }, { cookie: 'x' }, { repair: undefined }])
       expect(WebCheckCommand.safeParse({ ...run, ...patch }).success).toBe(false);
   });
   it('admits semantic operations only and requires an expected result', () => {

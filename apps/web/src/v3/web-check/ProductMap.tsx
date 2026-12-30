@@ -41,6 +41,8 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
     (r.title + r.goal).toLowerCase().includes(filter.trim().toLowerCase())) ?? [];
   const active = routes.find(r => r.id === focus) ?? routes[0];
   const sample = active && (walks.find(w => w.route === active.id && w.id === playback) ?? walkFor(active.id));
+  const shown = sample && run?.passes.find(p => p.walks.some(w => w.id === sample.id));
+  const proposed = shown && run?.candidates.find(c => c.sha === shown.sha);
   const enabled = view?.enabled && !historyId && !pending && !busy && !!actor;
 
   useEffect(() => {
@@ -116,7 +118,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
       <button disabled={pending} onClick={() => void apply('unfollow')}>关闭变更复查</button>
     </div>}
     {run && <div className="wc-bar" role="status">{run.triggeredBy && <span>变更触发</span>}<b data-state={run.status}>{statuses[run.status]}</b>{run.message}
-      <code title={run.sha}>{short(run.sha)}</code>{view?.sha && view.sha !== run.sha && <span>历史提交</span>}</div>}
+      <code title={run.sha}>基线 {short(run.sha)}</code>{view?.sha && view.sha !== run.sha && <span>历史提交</span>}</div>}
     {stale && <p className="wc-bar">地图来自较早版本。仅使用与当前提交一致的实测结果，入口变化时请重新建图。</p>}
     {view && !map && <div className="wc-panel wc-empty"><WorkspaceIcon name="compass" size={36}/>
       <h3>{busy ? '正在构建第一张地图' : '从仓库和隔离预览发现用户路径'}</h3>
@@ -150,6 +152,9 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
           <small>本次实测 {new Set(walks.filter(w => w.outcome !== 'blocked').map(w => w.route)).size} / {map.routes.length}</small></div>
       </div>
       <div className="wc-panel wc-detail" ref={panel}>
+        {shown && <div className="wc-flex"><small>
+          {proposed ? '候选 ' + proposed.attempt + ' · 尚未合入' : shown.phase === 'replay' ? '独立复现' : '基线走查'}
+          {sample?.variant ? ' · 变体' : ''}</small><code title={shown.sha}>{short(shown.sha)}</code></div>}
         {active && <><Playback key={sample?.id ?? active.id} map={map} project={project.id} route={active} walk={sample}/>
           <button disabled={!enabled} onClick={() => { select([active.id]); open('run'); }}>走查这条路径</button></>}
       </div>
