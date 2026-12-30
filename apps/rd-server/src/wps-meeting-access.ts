@@ -13,7 +13,7 @@ const tokens = z.object({access_token:secret,refresh_token:secret.optional(),exp
 const device = z.object({verification_uri:z.literal('https://openapi.wps.cn/view/oauth/device/verify'),
   device_code:secret, user_code:z.string().regex(/^[A-Za-z0-9-]{4,32}$/), interval:z.int().positive(), expires_in:z.int().positive()});
 
-type Update={grant?:WpsSealedGrant|null};
+type Update={grant?:WpsSealedGrant|null;resume?:true};
 type Transcript=z.infer<typeof WpsGatewayRpc.personalTranscript.output>['result'];
 // Only the gateway holds keys and plaintext. Its local inbox may be on a temporary volume.
 export class MeetingAccess {
@@ -131,6 +131,13 @@ export class MeetingAccess {
         // WPS has already retired the previous refresh token. Keep the new envelope
         // on a transient identity lookup failure. Every read still verifies identity.
         update.grant=this.seal(owner,{...data,refresh_token:data.refresh_token??grant.refresh},grant.until,grant.documents);
+        // Return the sealed rotation before any identity or resource round trip. The
+        // resumed request verifies the user with the newly persisted credential.
+        if (input.saveRotation) {
+          update.resume=true;
+          log.info('wps_personal_refresh',{outcome:'rotated'});
+          return {status:'pending'};
+        }
         if (!await this.client.sameHost(data.access_token,input.hostId,'meetingId' in input?undefined:input)) {
           update.grant=null;
           log.warn('wps_personal_refresh',{outcome:'identity_mismatch'});

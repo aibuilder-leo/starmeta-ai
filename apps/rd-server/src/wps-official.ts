@@ -142,9 +142,14 @@ export class OfficialWpsClient implements WpsClient {
       !!profile.externalIdHash && profile.externalIdHash===proof.externalHash);
   }
 
-  private cli(token:string,method:'GET'|'POST',path:string,args:string[]) {
-    return runWpsCli(this.opts.cliPath??'',args,method,path,()=>
-      this.request(path,{method,headers:this.headers(token,method,path)},'resource'));
+  private activeCli = 0;
+  private async cli(token:string,method:'GET'|'POST',path:string,args:string[]) {
+    if (this.activeCli >= 2) throw new OutboxRetryableError('wps_cli_busy');
+    this.activeCli++;
+    try {
+      return await runWpsCli(this.opts.cliPath??'',args,method,path,()=>
+        this.request(path,{method,headers:this.headers(token,method,path)},'resource'));
+    } finally { this.activeCli--; }
   }
 
   async personalCli(token:string,op:WpsCliRead):Promise<z.infer<typeof WpsGatewayRpc.cliRead.output>['result']> {
@@ -168,7 +173,7 @@ export class OfficialWpsClient implements WpsClient {
         const rows = [];
         let truncated = !!page.next_page_token || !!page.has_more || page.items.length > 20;
         // Brief records can omit timestamps. Only look up IDs from this delegated page.
-        // Bound concurrent CLIs and stop scheduling details before the gateway RPC timeout.
+        // Reuse the signed user transport. Do not start a CLI process per meeting.
         const deadline = Date.now() + 30000;
         for (let offset = 0; offset < Math.min(20, page.items.length); offset += 4) {
           const batch = await Promise.all(page.items.slice(offset,offset+4).map(async item => {
@@ -176,7 +181,7 @@ export class OfficialWpsClient implements WpsClient {
             if (!id) return;
             let started = Number(m?.start_time) || null, ended = Number(m?.end_time) || null;
             if (!started && !ended && Date.now() < deadline) {
-              const detail = await this.get('/v7/meetings/'+encodeURIComponent(id),token,'resource',true).catch(()=>undefined);
+              const detail = await this.get('/v7/meetings/'+encodeURIComponent(id),token,'resource').catch(()=>undefined);
               if (detail?.id === id) {
                 started = Number(detail.start_time) || null;
                 ended = Number(detail.end_time) || null;

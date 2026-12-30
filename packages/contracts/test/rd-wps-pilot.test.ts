@@ -15,6 +15,17 @@ it('accepts only bounded personal WPS reads with no caller-selected CLI argument
     expect(command.safeParse(op).success).toBe(false);
 });
 
+it('requires a sealed grant and no content when continuing a personal read after rotation', () => {
+  const grant = {blob:'a'.repeat(60),until:100};
+  for (const route of ['cliRead','personalTranscript','document'] as const) {
+    const output = WpsGatewayRpc[route].output;
+    const checkpoint = {result:{status:'pending'},grant,resume:true};
+    expect(output.parse(checkpoint)).toEqual(checkpoint);
+    for (const change of [{grant:null},{grant:undefined},{result:{status:'ready',text:'data',truncated:false}},{refresh:'secret'}])
+      expect(output.safeParse({...checkpoint,...change}).success).toBe(false);
+  }
+});
+
 it('keeps WPS web login identity, tokens and redirect targets off the browser protocol', () => {
   const challenge = 'a'.repeat(43);
   const request = { challenge, code: 'temporary' };

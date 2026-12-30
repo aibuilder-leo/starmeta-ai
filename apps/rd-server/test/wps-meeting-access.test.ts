@@ -17,7 +17,7 @@ function persistent(db:DatabaseSync,client:ConstructorParameters<typeof MeetingA
   const gateway=new MeetingAccess(client,'tenant','unit-only');
   return {
     connect:(input:Parameters<MeetingAccess['connect']>[0])=>store.exchange(input,async grant=>gateway.connect({...input,grant})),
-    read:(input:Parameters<MeetingAccess['read']>[0])=>store.exchange(input,async grant=>gateway.read({...input,grant})),
+    read:(input:Parameters<MeetingAccess['read']>[0])=>store.exchange(input,async grant=>gateway.read({...input,grant,saveRotation:true})),
   };
 }
 function setup(){
@@ -170,6 +170,17 @@ it('does not restore access after disconnect while another worker refreshes',asy
   db.close();
 });
 
+it('withholds an in-flight result after another workbench disconnects the grant',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const a=new WpsGrantStore(new Db(db)),b=new WpsGrantStore(new Db(db));
+  await a.exchange(user,async()=>({result:true,grant:{blob:'old',until:Date.now()+86400000}}));
+  await expect(a.exchange(user,async()=>{
+    await b.exchange(user,async()=>({result:true,grant:null}));
+    return {result:'private'};
+  })).rejects.toThrow('wps_grant_changed');
+  db.close();
+});
+
 it('reads the exported AirPage title and body without including attachments and metadata',async()=>{
   const data={title:[{type:'text',content:'会议回顾'}],mainBody:[
     {type:'paragraph',content:[{type:'text',content:'第一'},{type:'text',content:'段'}],attrs:{link:'private'}},
@@ -181,6 +192,32 @@ it('reads the exported AirPage title and body without including attachments and 
   expect(await client.personalDocument('test-delegated','123')).toEqual({
     status:'ready',text:'会议回顾\n第一段\n第二段',truncated:false,
   });
+});
+
+it('persists a rotated token before starting the resource read even if the gateway response is lost',async()=>{
+  const {access,client,db}=setup();
+  const poll=await challenge(access);
+  vi.advanceTimersByTime(5000);
+  await access.connect(poll);
+  vi.advanceTimersByTime(100000);
+  const input={...user,operation:{kind:'meetings' as const,days:7}};
+  const fresh={...grant,access_token:'next',refresh_token:'one-use'};
+  client.meetingAuthorization.mockResolvedValueOnce(fresh).mockResolvedValue({error:'invalid_grant'});
+  const before=db.prepare('SELECT until_ms FROM wps_personal_grants').get();
+  const gateway=new MeetingAccess(client,'tenant','unit-only');
+  const store=new WpsGrantStore(new Db(db));
+  await expect(store.exchange(user,async saved=>{
+    const reply=await gateway.read({...input,grant:saved,saveRotation:true});
+    if(client.personalCli.mock.calls.length)throw Error('gateway closed');
+    return reply;
+  })).rejects.toThrow('gateway closed');
+  expect(client.personalCli).toHaveBeenCalledTimes(1);
+  const restarted=persistent(db,client);
+  expect(await restarted.read(input)).toMatchObject({status:'ready'});
+  expect(client.personalCli).toHaveBeenLastCalledWith('next',input.operation);
+  expect(client.meetingAuthorization).toHaveBeenCalledTimes(3);
+  expect(db.prepare('SELECT until_ms FROM wps_personal_grants').get()).toEqual(before);
+  db.close();
 });
 
 it('keeps the rotated envelope across an identity lookup outage without releasing user data',async()=>{
