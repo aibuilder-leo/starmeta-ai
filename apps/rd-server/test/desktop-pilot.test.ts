@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { type DesktopCase, type DesktopCheck, type DesktopProof, type DesktopRound } from '@starmeta-ai/contracts/rd';
+import { type DesktopCase, type DesktopCheck, type DesktopProof, type DesktopRound, type DesktopRun } from '@starmeta-ai/contracts/rd';
 import { DesktopPilot } from '../src/desktop/pilot';
 import { digest, routes, studioFile } from '../src/desktop/recipes';
 import { quotaWait, recordStream } from '../src/desktop/model';
-import { validateProof, verdict } from '../src/desktop/decision';
+import { validateProof, verdict, verificationInputs } from '../src/desktop/decision';
 import type { DesktopDriver } from '../src/desktop/studio';
 import type { DesktopReviewer } from '../src/desktop/reviewer';
 import type { AgentRuntime } from '../src/runtime';
@@ -40,6 +40,7 @@ async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 
   const lostEvidence = mode === 'missing-evidence' || mode === 'changed-workspace';
   const interrupted = mode === 'interrupted' || lostEvidence;
   const events: string[] = [];
+  const entered: Array<[string, string]> = [];
   let changes = 0;
   let beforeWrite: () => Promise<void> = async () => {};
   const path = 'src/client/example.mjs';
@@ -73,6 +74,7 @@ async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 
       environment: async () => environment,
       async run({ plan, save, sha, phase }) {
         events.push(phase);
+        if (phase === 'verify' || phase === 'confirm') entered.push([plan.query, plan.edit]);
         if (interrupted && phase === 'verify' && events.filter(item => item === 'verify').length === 1)
           throw new Error('offline');
         const failed: DesktopCase[] = phase === 'map' || phase === 'reproduce' ? (mode === 'absent' ? [] : ['D01'])
@@ -82,6 +84,8 @@ async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 
     };
     const desk = new DesktopPilot(cp.store, driver, {
       ...reviewer,
+      probe: async () => ({ value: { summary: 'test', query: changes > 1 ? '巡检' : '助手',
+        edit: changes > 1 ? '后天巡检' : '明天巡检' }, round: round('probe') }),
       match: async (goal, map, signal) => {
         if (mode === 'absent' && events.includes('reproduce')) expect(goal).toContain('从筛选后的详情返回');
         return reviewer.match(goal, map, signal);
@@ -136,7 +140,7 @@ async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 
       } else await cp.retry(task.id, { expectedVersion: task.version }, 'retry-desktop');
     }
     const session = cp.getSession(created.body.task.id);
-    return { session, changes, events, history: session.desktop!.runs.map(r => r.status) };
+    return { session, changes, events, entered, history: session.desktop!.runs.map(r => r.status) };
   } finally { await server.release(); removeTestDir(dir); }
 }
 
@@ -145,6 +149,9 @@ describe('desktop pilot', () => {
     const result = (await trial('retry'))!;
     expect(result.events).toEqual(['map', 'reproduce', 'understand:reproduced', 'execute:reproduced', 'verify', 'confirm', 'execute:rework', 'verify']);
     expect(result.history).toEqual(['reproduced', 'rework', 'pass']);
+    // A different proposed query may run. The failing edit must be identical.
+    expect(result.entered).toEqual([['助手', '明天巡检'], ['助手', '明天巡检'], ['巡检', '明天巡检']]);
+    expect(result.session.desktop!.runs.at(-1)!.inputs).toEqual({ query: '巡检', edit: '明天巡检' });
     expect(result.session.task.state).toBe('review');
     expect(result.session.evidence?.passed).toBe(true);
     expect(result.session.mr).toBeFalsy();
@@ -213,6 +220,15 @@ describe('desktop pilot', () => {
     expect(result.session.task.state).not.toBe('review');
   }, 40_000);
   it.each(['stale', 'revoke'] as const)('rejects an invalid selection before dispatch (%s)', async mode => { await trial(mode); }, 20_000);
+  it('retains the prior search term from an older confirmation and stops on an unreadable record', () => {
+    const confirm = sample('confirm', 'a'.repeat(40), ['D02'], ['D02'], digest('test'));
+    const previous: DesktopRun = { id: randomUUID(), at, sha: confirm.sha, ordinal: 1, revision: digest('map'),
+      proofs: [confirm], status: 'rework', reason: 'test', rounds: [] };
+    const proposed = { query: '巡检' as const, edit: '继续修改描述' };
+    expect(() => verificationInputs([previous], proposed)).toThrow();
+    confirm.checks[0]!.steps[1]!.observed = '「仅本地」，搜索「助手」，命中巡检助手';
+    expect(verificationInputs([previous], proposed)).toEqual({ query: '助手', edit: proposed.edit });
+  });
   it('requires agreement on the same counterexample, process profile and client', () => {
     const proof = sample('verify', 'a'.repeat(40), ['D01', 'D03'], ['D03'], digest('test'));
     const confirm = sample('confirm', proof.sha, ['D03'], ['D03'], digest('test'));

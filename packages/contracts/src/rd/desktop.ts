@@ -77,7 +77,14 @@ export type DesktopCommand = z.infer<typeof DesktopCommand>;
 export type DesktopMapView = {
   draft?: DesktopMap; approved?: DesktopMap; stale?: boolean; busy?: boolean; error?: string;
 };
+// Only data entered by these two checks can be reused across candidates.
+export const DesktopInputs = z.strictObject({
+  query: z.enum(['巡检', '巡检助手', '助手']),
+  edit: z.string().trim().min(4).max(70).regex(/^[\p{Script=Han}\p{Number}，。！、\s]+$/u),
+});
+export type DesktopInputs = z.infer<typeof DesktopInputs>;
 export const DesktopRun = z.strictObject({
+  inputs: DesktopInputs.optional(),
   id: z.uuid(), revision: ContentHash, sha: GitCommitSha, ordinal: z.int().nonnegative(),
   at: stamp, rounds: z.array(DesktopRound).max(5), proofs: z.array(DesktopProof).max(4),
   status: z.enum(['reproduced', 'not_reproduced', 'blocked', 'rework', 'exhausted', 'pass']),

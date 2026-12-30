@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { DesktopCase, type DesktopCheck, type DesktopMap, type DesktopRound } from '@starmeta-ai/contracts/rd';
+import { DesktopCase, DesktopInputs, type DesktopCheck, type DesktopMap, type DesktopRound } from '@starmeta-ai/contracts/rd';
 import { DshChatRuntime } from '../chat/runtime';
 import type { DshModelConfig } from '../dsh-coding';
 import { gitOk } from '../git';
@@ -12,10 +12,7 @@ const discovery = z.strictObject({
   summary, routes: z.array(z.strictObject({ id: DesktopCase, title: z.string().trim().min(1).max(60) })).length(4),
 }).refine(v => new Set(v.routes.map(r => r.id)).size === 4);
 const match = z.strictObject({ summary, path: z.enum(['D01', 'D02', 'D03', 'none']) });
-const probe = z.strictObject({
-  summary, query: z.enum(['巡检', '巡检助手', '助手']),
-  edit: z.string().trim().min(4).max(70).regex(/^[\p{Script=Han}\p{Number}，。！、\s]+$/u),
-});
+const probe = DesktopInputs.extend({ summary });
 const judge = z.strictObject({ summary, verdict: z.enum(['pass', 'fail', 'unclear']), failed: z.array(DesktopCase).max(4) });
 type Reply<T> = Promise<{ round: DesktopRound; value: T }>;
 export interface DesktopReviewer {

@@ -5,7 +5,7 @@ import { ContentHash, DesktopCase, DesktopCodingCall, DesktopMap, DesktopMapCont
   type DesktopCommand, type DesktopMapView, type DesktopTaskView } from '@starmeta-ai/contracts/rd';
 import type { Store, TaskRow } from '../store';
 import { gitOk } from '../git';
-import { calibrationValid, validateProof, verdict } from './decision';
+import { calibrationValid, validateProof, verdict, verificationInputs } from './decision';
 import { DesktopBlocked, digest, now, requireDesktop, routes } from './recipes';
 import type { DesktopReviewer } from './reviewer';
 import type { DesktopDriver, Trial } from './studio';
@@ -235,7 +235,8 @@ export class DesktopPilot {
           requireDesktop(!runs.some(r => r.sha === sha && ['rework', 'exhausted'].includes(r.status)), '拒绝重复派发相同的失败提交');
           const { value: inputs, round } = await this.reviewer.probe(goal, map, signal);
           record.rounds.push(round);
-          const plan = { ids: all, edit: inputs.edit, query: inputs.query };
+          record.inputs = verificationInputs(runs, inputs);
+          const plan = { ids: all, ...record.inputs };
           const proof = await run(signal, 'verify', plan);
           const judge = await this.reviewer.judge(goal, proof.checks, signal);
           record.rounds.push(judge.round);

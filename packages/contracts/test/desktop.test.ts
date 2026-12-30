@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DesktopCommand, DesktopProof, CreateSessionBody } from '../src/rd';
+import { DesktopCommand, DesktopInputs, DesktopProof, CreateSessionBody } from '../src/rd';
 
 const hash = 'sha256:' + 'a'.repeat(64);
 const now = new Date().toISOString();
@@ -16,6 +16,12 @@ describe('desktop acceptance boundary', () => {
     for (const invalid of [{ desktopMapRevision: 'latest' }, { runnerPref: 'cloud' }, { taskKind: 'review' },
       { projectId: undefined }, { workKind: 'code' }, { memberEmployeeIds: ['emp1'] }])
       expect(CreateSessionBody.safeParse({ ...request, ...invalid }).success).toBe(false);
+  });
+  it('limits replay values to the approved search and description fields', () => {
+    const inputs = { query: '巡检', edit: '保持巡检描述' };
+    expect(DesktopInputs.parse(inputs)).toEqual(inputs);
+    for (const invalid of [{ query: '*' }, { edit: '<script>' }, { action: 'click' }])
+      expect(DesktopInputs.safeParse({ ...inputs, ...invalid }).success).toBe(false);
   });
   it('rejects missing frames, swapped binaries, duplicated checks and unproven turns', () => {
     expect(DesktopProof.safeParse({ ...proof, checks: [check] }).success).toBe(true);

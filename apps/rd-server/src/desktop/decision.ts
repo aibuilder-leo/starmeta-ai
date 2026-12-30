@@ -1,4 +1,4 @@
-import type { DesktopCase, DesktopMap, DesktopProof } from '@starmeta-ai/contracts/rd';
+import { DesktopInputs, type DesktopCase, type DesktopMap, type DesktopProof, type DesktopRun } from '@starmeta-ai/contracts/rd';
 import { complete, requireDesktop, routes, sameCandidate } from './recipes';
 
 export function calibrationValid(proof: DesktopProof) {
@@ -18,6 +18,24 @@ export function validateProof(map: DesktopMap, proof: DesktopProof, sha: string,
       && proof.turn.marker !== base.turn?.marker && proof.turn.session !== base.turn?.session
       && proof.turn.requestId !== base.turn?.requestId && proof.turn.request !== base.turn?.request)),
   '版本、步骤、独立环境或模型回执不匹配，暂停送审');
+}
+
+// Preserve the exact input for every confirmed counterexample. The reviewer
+// may vary other checks. Earlier pilot records only stored the observed steps.
+export function verificationInputs(runs: DesktopRun[], proposal: DesktopInputs): DesktopInputs {
+  let { query, edit } = proposal;
+  for (const run of runs) {
+    if (run.status !== 'rework') continue;
+    const confirmed = run.proofs.find(p => p.phase === 'confirm');
+    requireDesktop(confirmed?.checks.length, '缺少反例复查记录');
+    for (const check of confirmed.checks) {
+      if (check.id === 'D02') query = run.inputs?.query ?? DesktopInputs.shape.query.parse(
+        /^「仅本地」，搜索「([^」]+)」，命中巡检助手$/.exec(check.steps[1]?.observed ?? '')?.[1]);
+      if (check.id === 'D03') edit = run.inputs?.edit ?? DesktopInputs.shape.edit.parse(
+        /^修改描述为「([^」]+)」，未保存$/.exec(check.steps[2]?.observed ?? '')?.[1]);
+    }
+  }
+  return { query, edit };
 }
 
 export function verdict(proof: DesktopProof, review: { verdict: string; failed: DesktopCase[] }, replay?: DesktopProof) {
