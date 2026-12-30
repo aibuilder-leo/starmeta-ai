@@ -105,6 +105,8 @@ import type { RepositoryConnections } from './repositories/connections';
 import type { TaskCards } from './chat/task-cards';
 import { registerTaskCards } from './chat/task-card-http';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
+import { WebCheckCommand } from '@starmeta-ai/contracts/rd';
+import type { WebChecks } from './web-check/service';
 import type { DesktopPilot } from './desktop/pilot';
 import { corsOriginAllowed } from './startup-guard';
 import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
@@ -170,6 +172,7 @@ export interface HttpOptions {
   modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
   kstaff?: KstaffReporting;
   discussion?: ReadOnlyRounds;
+  webChecks?: WebChecks;
   desktop?: DesktopPilot;
   wpsGroups?: Pick<WpsGroupBridge, 'source'>;
   meetingNotes?: MeetingNotes;
@@ -345,6 +348,28 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.get('/api/environments', async () => cp.listEnvironments());
   app.post('/api/environments/:id/config', async (req, reply) => send(reply, cp.updateEnvironment((req.params as { id: string }).id, parse(UpdateEnvironmentBody, req.body), idem(req.headers['idempotency-key']))));
+  const webChecks = options.webChecks;
+  if (webChecks && !options.p1?.preview) {
+    const route = '/api/projects/:id/web-check';
+    const owner = (req: FastifyRequest) => {
+      const { id } = req.params as { id: string };
+      return p1 ? p1.webCheckOwner(req, id) : { projectId: id, user: 'local', issuer: '', requireOwner() {} };
+    };
+    app.get(route, async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      return webChecks.view(owner(req), parse(z.object({ run: z.uuid().optional() }), req.query).run);
+    });
+    app.post(route, async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      return webChecks.command(owner(req), parse(WebCheckCommand, req.body));
+    });
+    app.get(route + '/evidence/:hash', async (req, reply) => {
+      const bytes = webChecks.evidence(owner(req), (req.params as { hash: string }).hash);
+      reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff');
+      if (bytes[0] === 255 && bytes[1] === 216) return reply.type('image/jpeg').send(bytes);
+      return reply.header('Content-Disposition', 'attachment; filename="candidate.patch"').type('application/octet-stream').send(bytes);
+    });
+  }
   // This pilot uses a dedicated, authenticated local operator, never a shared
   // tenant, reverse proxy or public file URL. Image access uses normal auth.
   const desktop = options.desktop;
@@ -916,10 +941,15 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   app.addHook('onClose', async () => { await Promise.allSettled(pendingOverviews); });
   const readOverview = async (req: FastifyRequest) => {
     const value = await (p1 ? p1.overview(req, cp, options.repositories?.personalPolicy) : cp.overview());
-    const availability: PersonalAvailability & { intakeProjectIds?: string[]; goals?:true } = options.personal ? { personalAgent: true } : {};
+    const availability: PersonalAvailability & { intakeProjectIds?: string[]; webCheckProjectIds?: string[]; goals?:true } = options.personal ? { personalAgent: true } : {};
     if (options.goals && !options.p1?.preview && options.goals.available(discoveryActor(req,p1))) availability.goals=true;
     if (options.discovery && !options.p1?.preview && options.discovery.available(discoveryActor(req,p1))) availability.discovery = true;
     if (options.intake && !options.p1?.preview) availability.intakeProjectIds = intakeAvailability(req,value.projects ?? [],options.intake,p1);
+    if (webChecks && !options.p1?.preview) {
+      availability.webCheckProjectIds = (value.projects ?? []).flatMap(p => {
+        try { p1?.webCheckOwner(req, p.id); return [p.id]; } catch { return []; }
+      });
+    }
     if (options.explorations && !options.p1?.preview) {
       const ids = explorationAvailability(req, value.projects ?? [], options.explorations, p1);
       if (ids.length) return { ...value, ...availability, explorationProjectIds: ids };

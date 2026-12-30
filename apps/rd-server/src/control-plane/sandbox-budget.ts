@@ -24,6 +24,7 @@ export function hasRoom(deps: ControlPlaneDeps, projectId: string, id?: string, 
     "SELECT s.task_id,s.purpose,s.state FROM sandboxes s LEFT JOIN tasks t ON t.id=s.task_id WHERE (t.project_id=? OR t.id IS NULL) AND s.state IN ('ready','acquiring','releasing','release_unconfirmed')", projectId);
   const slots = new Set(active.map(row => row.purpose + ':' + row.task_id));
   let extra = active.length - slots.size;
+  if (deps.store.getSetting('web-check:lease:' + projectId)) slots.add('verify:web-check');
   // One serial verification slot per shadow trial, including unconfirmed releases after a restart.
   if (deps.store.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='p1_trial_runs'")) {
     const rows = deps.store.database.all<{ id: string }>(`

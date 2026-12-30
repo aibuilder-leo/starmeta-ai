@@ -64,3 +64,4 @@ export * from './goal';
 export * from './connectors';
 export * from './personal-history';
 export * from './desktop';
+export * from './web-check';

@@ -41,6 +41,7 @@ export interface PodSandboxOptions {
   /** 沙箱内工作目录（固定 `/workspace`，不允许项目配置覆盖）。 */
   workspaceDir?: string;
   requestTimeoutMs?: number;
+  startupTimeoutMs?: number;
   /** Pod 状态轮询间隔。 */
   pollIntervalMs?: number;
   fetchImpl?: typeof fetch;
@@ -375,7 +376,7 @@ export class PodSandboxProvider implements SandboxProvider {
         throw new PodSandboxError('pod_sandbox_rejected', '沙箱名称冲突，未创建沙箱');
       }
       if (!created.ok) throw new PodSandboxError('pod_sandbox_rejected', '沙箱创建被拒绝');
-      const deadline = Date.now() + this.timeoutMs;
+      const deadline = Date.now() + (this.options.startupTimeoutMs ?? this.timeoutMs);
       while (Date.now() < deadline) {
         const status = await this.request(podPath, {}, CORE_API, req.signal);
         if (status.status === 404) break;
@@ -748,7 +749,7 @@ export function createWebSocketPodExecChannel(options: {
  * 从服务端环境变量装配 Pod 沙箱提供方。支持 Kubernetes 投影令牌文件；缺少配置则返回
  * `undefined`（由调用方决定“未配置即失败”，本函数绝不回退到本机执行）。
  */
-export function podSandboxFromEnv(env: NodeJS.ProcessEnv = process.env, deps: { fetchImpl?: typeof fetch; execChannel?: PodExecChannel } = {}): PodSandboxProvider | undefined {
+export function podSandboxFromEnv(env: NodeJS.ProcessEnv = process.env, deps: { fetchImpl?: typeof fetch; execChannel?: PodExecChannel; startupTimeoutMs?: number } = {}): PodSandboxProvider | undefined {
   const apiServerUrl = env.STARMATE_K8S_API_URL?.trim();
   const tokenFile = env.STARMATE_K8S_TOKEN_FILE?.trim();
   const token = env.STARMATE_K8S_TOKEN?.trim() || (tokenFile ? () => readFileSync(tokenFile, 'utf8').trim() : undefined);
@@ -759,7 +760,7 @@ export function podSandboxFromEnv(env: NodeJS.ProcessEnv = process.env, deps: { 
   if (!apiServerUrl || !token || !namespace || !image || !serviceAccount || !selector) return undefined;
   const execChannel = deps.execChannel ?? createWebSocketPodExecChannel({ apiServerUrl, namespace, token });
   const provider = new PodSandboxProvider({
-    apiServerUrl, token, namespace, image, serviceAccount,
+    apiServerUrl, token, namespace, image, serviceAccount, startupTimeoutMs: deps.startupTimeoutMs,
     nodeSelector: { [selector[1]!]: selector[2]! },
     ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     execChannel,

@@ -1,3 +1,4 @@
+import { ProductMap } from '../web-check/ProductMap';
 import { ProjectMap } from '../desktop/ProjectMap';
 import { ProjectEmployees } from '../employee/ProjectAssignments';
 import { browserRequestId } from '../../browser-request-id';
@@ -183,6 +184,8 @@ export function ProjectPage({ id, tab, overview, onChanged, notify, onDraft, onH
       <header className="v3-page-head"><h1>{project.name}</h1><span className="v3-muted">项目</span></header>
       <Tabs tabs={tabs} value={visibleTab} onChange={(next) => { location.hash = v3Link(`/p/${encodeURIComponent(id)}/${next}`); }} testIdPrefix="project-tab" />
       <div className="v3-stack">
+        {overview.webCheckProjectIds?.includes(project.id) && canManage && visibleTab === 'run' &&
+          <ProductMap key={project.id} project={project}/>}
         {project.desktopPilot && canManage && (visibleTab === 'overview' || visibleTab === 'run') &&
           <ProjectMap key={project.id} projectId={project.id} onChanged={onChanged} />}
         {visibleTab === 'overview' && <>

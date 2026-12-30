@@ -1,0 +1,102 @@
+import { randomUUID } from 'node:crypto';
+import { deflateRawSync } from 'node:zlib';
+import { rmSync } from 'node:fs';
+import { z } from 'zod';
+import { WebControl, WebPass, type WebMap, type WebRoute, type WebWalk } from '@starmeta-ai/contracts/rd';
+import type { PodSandboxProvider } from '../providers/pod-sandbox';
+import { exportBundle } from '../runners/bundle';
+import { now, requireWeb, WebBlocked, type WebSource } from './source';
+
+type Input = {
+  id: string; employeeId: string; sha: string; phase: WebPass['phase']; signal: AbortSignal; repo: WebSource;
+  preview: WebMap['preview']; entryPath: string; controls: WebControl[]; paths: (WebRoute & { variant: boolean })[];
+  persist: (sandboxId?: string) => void; save: (bytes: Buffer) => string;
+};
+const empty = () => {};
+const errorMessages: Record<string, string> = {
+  identity: '缺少有效测试身份，未尝试登录或修复',
+  preview: '隔离预览未就绪，请核对离线依赖与项目启动入口',
+  write: '首次加载触发了写请求，已拦截并停止',
+};
+
+// Verify the wire result against the approved program before using any verdict.
+export function attest(paths: Input['paths'], walks: WebWalk[]) {
+  requireWeb(paths.length === walks.length && new Set(walks.map(w => w.id)).size === walks.length,
+    '返回的浏览器窗口数量或身份不符');
+  walks.forEach((w, i) => {
+    const path = paths[i]!;
+    const observations = w.frames.at(-1)?.observations ?? [];
+    requireWeb(w.route === path.id && w.variant === path.variant &&
+      (w.outcome === 'blocked' || w.frames.length === path.actions.length + 1 &&
+        observations.length === path.expect.length && observations.every((o, j) => {
+          const [, test, value] = path.expect[j]!;
+          return o.expected === value && (test === 'absent' ? o.ok === (o.actual === '未出现') : o.ok === (o.actual === value));
+        })), '回放范围、步骤或实测值与确认的条件不符');
+  });
+}
+
+export async function probe(provider: PodSandboxProvider, input: Input) {
+  const { signal, repo, sha, phase, paths } = input;
+  const startedAt = now();
+  const used = new Set(paths.flatMap(path => [...path.actions, ...path.expect].map(a => a[0])));
+  const groups = new Set(input.controls.filter(c => c.group && used.has(c.key)).map(c => c.group));
+  const script = JSON.stringify({ paths, preview: input.preview, entry: input.entryPath,
+    controls: input.controls.filter(c => used.has(c.key) || groups.has(c.group)) });
+  const encoded = deflateRawSync(scriptBuffer(script)).toString('base64url');
+  requireWeb(encoded.length <= 6600, '路径过多，请缩小本次走查范围');
+  const bundle = exportBundle(repo.path, repo.home, repo.home, sha, sha);
+  let sandboxId: string | undefined;
+  const stopping = new AbortController();
+  let preview: Promise<void> | undefined;
+  try {
+    const sandbox = await provider.acquire({ taskId: input.id, employeeId: input.employeeId, purpose: 'verify', epoch: 1, egress: [],
+      signal, onProvision: handle => { sandboxId = handle.sandboxId; input.persist(sandboxId); },
+      limits: { cpus: 1, memoryMb: 2048, wallMs: 540000 } });
+    const id = sandbox.sandboxId;
+    signal.throwIfAborted();
+    await provider.importBundle(id, bundle.path, bundle.digest, sha, sha);
+    signal.throwIfAborted();
+    let exited = false;
+    preview = provider.exec(id, {
+      cwd: '.', readOnly: false, timeoutMs: 360000, signal: AbortSignal.any([signal, stopping.signal]),
+      argv: ['/usr/local/bin/node', '/opt/starmate/preview.mjs', input.preview],
+    }, empty).then(empty, empty).finally(() => { exited = true; });
+    let stdout = '';
+    const browser = await provider.exec(id, {
+      cwd: '.', readOnly: true, timeoutMs: 320000, signal,
+      argv: ['/usr/bin/env', '-i', 'HOME=/tmp', 'PATH=/usr/local/bin:/usr/bin:/bin', 'LANG=C.UTF-8',
+        'PLAYWRIGHT_BROWSERS_PATH=/ms-playwright', '/usr/local/bin/node', '/opt/starmate/browser.mjs', encoded],
+    }, part => { if (part.stream === 'stdout' && stdout.length <= 32_000_000) stdout += part.text; });
+    signal.throwIfAborted();
+    requireWeb(!exited && !browser.simulated && browser.status === 'exited' && browser.exitCode === 0 &&
+      stdout.length <= 32_000_000, '预览进程退出、沙箱超时或浏览器未正常结束');
+    const output = JSON.parse(stdout);
+    if (output.error) throw new WebBlocked(errorMessages[output.error] ?? '隔离浏览器未完成操作，未判定产品缺陷');
+    const save = (image: string) => {
+      const bytes = Buffer.from(image, 'base64');
+      requireWeb(bytes.length > 512 && bytes.length <= 460800 && bytes[0] === 255 && bytes[1] === 216 &&
+        bytes.at(-2) === 255 && bytes.at(-1) === 217, '截图缺失或格式不符');
+      return input.save(bytes);
+    };
+    for (const walk of output.walks) for (const frame of walk.frames) frame.image = save(frame.image);
+    const pass = WebPass.parse({ phase, id: randomUUID(), startedAt, endedAt: now(), sandbox: sandbox.remoteRef,
+      sha, snapshot: bundle.digest, entry: save(output.entry.image), walks: output.walks, browser: output.browser });
+    attest(paths, pass.walks);
+    return { pass, controls: z.array(WebControl).max(160).parse(output.controls), labels: z.string().max(1200).parse(output.labels) };
+  } finally {
+    stopping.abort();
+    rmSync(bundle.path, { force: true });
+    await preview;
+    if (sandboxId) {
+      const done = await provider.release(sandboxId, input.id).catch(() => ({ confirmed: false }));
+      requireWeb(done.confirmed, '隔离环境回收未确认，暂停后续执行');
+      input.persist();
+    }
+  }
+}
+
+function scriptBuffer(source: string) {
+  const data = Buffer.from(source);
+  requireWeb(data.length <= 65536, '路径材料过大');
+  return data;
+}

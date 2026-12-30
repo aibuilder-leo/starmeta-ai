@@ -111,6 +111,7 @@ const protectedReadRoutes = new Set([
   '/api/discovery',
   '/api/goals', '/api/goals/unread', '/api/goals/history',
   '/api/projects/:id/exploration',
+  '/api/projects/:id/web-check', '/api/projects/:id/web-check/evidence/:hash',
   '/api/projects/:id/intake',
   '/api/groups/candidates', '/api/groups/:id/works',
   githubMentionRead, '/api/employees/:id/skill-proposals', '/api/collaboration', '/api/meetings', '/api/meetings/review', '/api/groups', '/api/groups/invitees', '/api/groups/:id', '/api/groups/:id/messages', '/api/groups/:id/stream',
@@ -159,6 +160,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/discovery',
   'POST /api/goals',
   'POST /api/projects/:id/exploration',
+  'POST /api/projects/:id/web-check',
   'POST /api/projects/:id/intake',
   'POST /api/employees/:id/onboarding', ...githubMentionWrites, 'POST /api/employees/:id/skill-proposals', 'POST /api/speech/transcribe', 'POST /api/meetings', 'POST /api/meetings/trash', 'POST /api/meetings/review', 'POST /api/meetings/watch', 'POST /api/meetings/actions/:id', 'POST /api/groups', 'PATCH /api/groups/:id', 'POST /api/groups/:id/messages',
   'POST /api/groups/:id/messages/:messageId/retry',
@@ -615,6 +617,17 @@ export class P1Http {
     };
     guard();
     return { actor: this.userKey(req), guard, register };
+  }
+
+  webCheckOwner(req: FastifyRequest, projectId: string) {
+    const { caller, session } = this.identity(req);
+    const requireOwner = (employeeId?: string) => {
+      if (!this.sessionActive(session) || this.options.preview) throw new ProjectAccessError('forbidden');
+      this.options.access.require(caller, 'manage_project', { projectId, kind: 'project' });
+      if (employeeId) this.options.access.require(caller, 'dispatch', { projectId, resourceId: employeeId, kind: 'employee' });
+    };
+    requireOwner();
+    return { projectId, user: caller.subjectId, issuer: caller.issuer, requireOwner };
   }
 
   projectOwner(req: FastifyRequest, projectId: string): CallerContext {
