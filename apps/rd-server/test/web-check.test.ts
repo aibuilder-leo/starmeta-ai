@@ -249,6 +249,38 @@ describe('Web 项目走查边界', () => {
     expect(asked[1]).toMatchObject({ sources: [{ file: 'format.js', changed: true }] });
   });
 
+  it('rechecks moving existing state messages and permits undoing a genuine label swap', async () => {
+    const { dir, git } = source();
+    const file = 'format.js';
+    const healthy = "export const status = (item, ready) => !item ? 'Nothing here' : !ready ? 'Unavailable' : 'Loading';";
+    const error = healthy.replace('!item', 'item');
+    const swap = (s: string) => s.replace('Nothing here', 'TEMP').replace('Loading', 'Nothing here').replace('TEMP', 'Loading');
+    const commit = (body: string) => {
+      writeFileSync(join(dir, file), body);
+      git('commit', '-qam', 'status');
+      return head(dir, 'main', dir);
+    };
+    const reference = commit(healthy);
+    const target: WebRoute = { ...route, expect: [['page', 'text', 'Nothing here']] };
+    const issue = walk(false);
+    issue.frames.at(-1)!.observations = [{ check: 'text', expected: 'Nothing here', actual: 'missing', ok: false }];
+    for (const [original, repeat] of [[error, false], [swap(healthy), false], [error, true]] as const) {
+      const bad = commit(original);
+      const repo = new WebSource(dir, dir, randomUUID(), bad, []);
+      let requests = 0;
+      const ask: Ask = async (role, _prompt, input, schema) => {
+        if (role === 'locate') return schema.parse({ summary: 'unit', files: [file] });
+        if (original === error) expect(JSON.stringify(input)).not.toContain('!item');
+        const after = ++requests === 1 || repeat ? swap(original) : original.replace('item ?', '!item ?');
+        return schema.parse({ summary: 'unit', changes: [{ file, before: original, after }] });
+      };
+      const result = develop(ask, repo, bad, reference, controls, target, issue, []);
+      if (repeat) await expect(result).rejects.toThrow('调换了原有的状态提示');
+      else expect(repo.read((await result).sha, file)).toBe(healthy);
+      expect(requests).toBe(original === error ? 2 : 1);
+    }
+  });
+
   it('isolates the source and excludes protected files, checks and ambiguous substitutions', () => {
     const { repo, sha, map } = source();
     expect(map.preview).toBe('static');

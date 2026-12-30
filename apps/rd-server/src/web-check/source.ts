@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { ancillaryIndex, GitCommitSha, WebIndex, type WebMap, type WebHint, type WebSite } from '@starmeta-ai/contracts/rd';
 import { gitEnv, gitOk } from '../git';
 import { assertProtectedRepositoryPath } from '../runtime-files';
+import { swapsStateText } from './state-text';
 
 export class WebBlocked extends Error {}
+export class StateTextSwap extends WebBlocked {}
 export function requireWeb(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new WebBlocked(reason);
 }
@@ -167,17 +169,22 @@ export class WebSource {
     return { files, changed: files.filter(file => changed.has(file)) };
   }
 
-  apply(sha: string, changes: Change[], allowed: string[]) {
+  apply(sha: string, changes: Change[], allowed: string[], check?: { reference: string; expected: string[] }) {
     this.git(['read-tree', sha]);
     const files = [...new Set(changes.map(c => c.file))];
     for (const file of files) {
       requireWeb(allowed.includes(file) && this.writable.includes(file), '候选涉及未授权文件');
-      let body = this.read(sha, file);
+      const original = this.read(sha, file);
+      let body = original;
       for (const { before, after } of changes.filter(c => c.file === file)) {
         requireWeb(body && before.trim() && before !== after && body.split(before).length === 2 &&
           readable(after) && !/child_process|process\.env|document\.cookie|https?:\/\/|eval\s*\(/.test(after),
         '模型修改未唯一命中原文或涉及敏感操作');
         body = body.replace(before, () => after);
+      }
+      if (check && check.reference !== this.base && swapsStateText(file, original, body, check.expected, () =>
+        this.git(['ls-tree', check.reference, '--', file]).startsWith('100644 blob ') ? this.read(check.reference, file) : '')) {
+        throw new StateTextSwap('修改调换了原有的状态提示，其他分支的行为还需要核实。');
       }
       const oid = this.git(['hash-object', '-w', '--stdin'], body).trim();
       this.git(['update-index', '--cacheinfo', '100644', oid, file]);
