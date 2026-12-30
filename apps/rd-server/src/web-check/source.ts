@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { GitCommitSha, WebIndex, type WebMap, type WebHint, type WebSite } from '@starmeta-ai/contracts/rd';
+import { ancillaryIndex, GitCommitSha, WebIndex, type WebMap, type WebHint, type WebSite } from '@starmeta-ai/contracts/rd';
 import { gitEnv, gitOk } from '../git';
 import { assertProtectedRepositoryPath } from '../runtime-files';
 
@@ -62,12 +62,41 @@ export class WebSource {
     return readable(text) && !text.includes('\ufffd') ? text : '';
   }
 
+  // Bound reads across a monorepo without launching a pair of Git processes for each file.
+  readBatch(names: string[]) {
+    const files = names.slice(0, 160);
+    requireWeb(files.every(f => this.files.includes(f)), '超出允许的源码范围');
+    const rows = this.git(['cat-file', '--batch-check=%(objectsize)'], files.map(f => this.base + ':' + f + '\n').join('')).split('\n');
+    let bytes = 0;
+    const chosen = files.filter((_, i) => {
+      const size = Number(rows[i]);
+      if (!(size > 0 && size <= 150_000 && bytes + size <= 3_800_000)) return false;
+      bytes += size;
+      return true;
+    });
+    const entries = new Map<string, string>();
+    if (!chosen.length) return entries;
+    const batch = spawnSync('git', ['cat-file', '--batch'], { cwd: this.path, env: gitEnv(this.home),
+      input: chosen.map(f => this.base + ':' + f + '\n').join(''), timeout: 8000, maxBuffer: 4 * 1024 * 1024 });
+    requireWeb(batch.status === 0, '无法读取当前提交的产品入口');
+    let cursor = 0;
+    for (const file of chosen) {
+      const end = batch.stdout.indexOf(10, cursor);
+      const size = Number(batch.stdout.toString('ascii', cursor, end).split(' ')[2]);
+      requireWeb(end > cursor && size > 0 && batch.stdout[end + 1 + size] === 10, '无法核实入口文件');
+      const text = batch.stdout.toString('utf8', end + 1, end + 1 + size);
+      cursor = end + size + 2;
+      if (readable(text) && !text.includes('\ufffd')) entries.set(file, text);
+    }
+    return entries;
+  }
+
   // A nested HTML shell that points at missing build outputs is not an offline site.
   // Select only tracked, readable directories. The static server enforces the same root.
   private nestedSite(): WebSite {
     const unbuilt: string[] = [];
     let entry: string | undefined;
-    const indexes = this.files.filter(f => f.endsWith('/index.html') && !special.test(f) && WebIndex.safeParse(f).success)
+    const indexes = this.files.filter(f => f.endsWith('/index.html') && !special.test(f) && !ancillaryIndex(f) && WebIndex.safeParse(f).success)
       .sort((a, b) => a.split('/').length - b.split('/').length).slice(0, 24);
     for (const file of indexes) {
       const html = this.read(this.base, file, 256_000);
@@ -80,7 +109,8 @@ export class WebSource {
       })) unbuilt.push(file);
       else entry ??= file;
     }
-    requireWeb(entry, unbuilt.length ? '发现子目录网页，但引用的脚本需要先构建或无法离线读取。未启动客户端' :
+    requireWeb(entry, this.files.some(f => f.endsWith('/index.html') && ancillaryIndex(f)) ?
+      '只找到文档、宣传页或示例，已排除。尚未发现可验证的产品入口。' : unbuilt.length ? '发现子目录网页，但引用的脚本需要先构建或无法离线读取。未启动客户端' :
       '未找到可离线打开的网页或 dev 命令。原生客户端需要单独的桌面验收环境');
     const template = /\{\{\s*[\w.-]+\s*\}\}|<%[=-]\s*[\w.-]+/.test(this.read(this.base, entry, 256_000));
     return { entry, unbuilt: unbuilt.slice(0, 8), ...(template ? { template: true as const } : {}) };

@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requestHash, WebMap, WebRun, type WebControl, type WebPass, type WebRoute, type WebWalk } from '@starmeta-ai/contracts/rd';
 import { gitOk } from '../src/git';
 import { exercise, variation } from '../src/web-check/loop';
-import { allowedPath, mapPaths, type Ask } from '../src/web-check/model';
+import { outlineProduct, productIndex } from '../src/web-check/product';
+import { allowedPath, judge, mapPaths, type Ask } from '../src/web-check/model';
 import { attest } from '../src/web-check/probe';
 import { hash, head, now, WebSource } from '../src/web-check/source';
 import { removeTestDir } from './helpers';
@@ -57,6 +58,63 @@ function walk(ok: boolean, variant = false, value = 'sample'): WebWalk {
 }
 
 describe('Web 项目走查边界', () => {
+  it('excludes auxiliary sites even when a desktop renderer still needs building', async () => {
+    const { dir, git } = source();
+    git('rm', 'index.html');
+    const files = {
+      'package.json': '{"devDependencies":{"electron":"*"}}',
+      'docs-site/landing/index.html': '<main><a href="#about">介绍</a></main>',
+      'src/pages/todo.mjs': '\nexport function TodoPage() {}',
+      'src/pages/private.mjs': 'export const Hidden = 5',
+      'src/pages/leak.mjs': 'export const Leak = 1; const password = "dont-read";',
+      'tests/list.test.mjs': "import { TodoPage } from '../src/pages/todo.mjs';\ntest('returns to list', () => TodoPage());",
+    };
+    for (const [file, content] of Object.entries(files)) {
+      mkdirSync(join(dir, file, '..'), { recursive: true });
+      writeFileSync(join(dir, file), content);
+      git('add', file);
+    }
+    git('commit', '-qm', 'desktop');
+    const repo = new WebSource(dir, dir, randomUUID(), head(dir, 'main', dir), ['src/pages/private.mjs']);
+    const result = productIndex(repo)!;
+    expect(result).toEqual({ kind: 'desktop', excluded: ['docs-site/landing/index.html'], facts: [
+      { file: 'src/pages/todo.mjs', line: 2, title: 'TodoPage', test: { file: 'tests/list.test.mjs', line: 2, title: 'returns to list' } },
+    ] });
+    expect(() => repo.discover()).toThrow(/已排除/);
+    const ask = (n: number): Ask => async (_role, _prompt, _input, schema) => schema.parse({
+      summary: '源码路径', paths: [{ title: '打开待办', goal: '核实列表', steps: [n] }],
+    });
+    expect((await outlineProduct(result, ask(1))).paths[0]!.steps).toEqual(result.facts);
+    await expect(outlineProduct(result, ask(2))).rejects.toThrow();
+  });
+
+  it('maps declared service routes and their tests without running code or reading a dirty checkout', () => {
+    const { dir, git } = source();
+    git('rm', 'index.html');
+    mkdirSync(join(dir, 'api'));
+    mkdirSync(join(dir, 'tests'));
+    writeFileSync(join(dir, 'api/routes.py'), '# notes\n@router.post("/CreateItem")\nasync def create(): pass\n');
+    writeFileSync(join(dir, 'tests/test_create.py'), 'def test_create():\n    client.call_action("CreateItem", {})');
+    git('add', 'api', 'tests'); git('commit', '-qm', 'api');
+    writeFileSync(join(dir, 'api/routes.py'), '@router.delete("/remove")');
+    const result = productIndex(new WebSource(dir, dir, randomUUID(), head(dir, 'main', dir), []));
+    expect(result).toMatchObject({ kind: 'service', facts: [{ file: 'api/routes.py', line: 2, title: 'POST /CreateItem',
+      test: { file: 'tests/test_create.py', title: 'test_create', line: 2 } }] });
+  });
+
+  it('keeps a real Web app ahead of an accompanying API and ignores a shallower promotional page', () => {
+    const { dir, git, repo } = source();
+    expect(productIndex(repo)).toBeUndefined();
+    git('rm', 'index.html');
+    for (const target of ['app/web', 'docs', 'landing']) {
+      mkdirSync(join(dir, target), { recursive: true });
+      writeFileSync(join(dir, target, 'index.html'), '<main><button>open</button></main>');
+      git('add', target);
+    }
+    git('commit', '-qm', 'multisite');
+    expect(new WebSource(dir, dir, randomUUID(), head(dir, 'main', dir), []).discover().site?.entry).toBe('app/web/index.html');
+  });
+
   it('chooses a self-contained nested page without implying an unbuilt app was exercised', () => {
     const { dir, git } = source();
     git('rm', 'index.html');
@@ -168,6 +226,22 @@ function scenario(mode: 'normal' | 'readonly' | 'unstable' | 'missing' | 'budget
 }
 
 describe('复现与独立验收', () => {
+  it('checks the measured input boundary and keeps held-out text separate from the original goal', async () => {
+    const original = { ...path, goal: '保存 sample 文字' };
+    const held = variation(original, 'abc123', [{ ...controls[0]!, maxLength: 120 }])!;
+    const value = held.actions[0]![2];
+    expect(value).toHaveLength(120);
+    expect(held.expect[0]![2]).toEqual(value);
+    const proof = [walk(true), walk(true, true, value)];
+    const ask: Ask = async (_role, _prompt, data, schema) => {
+      expect(data).toMatchObject({ evidence: [{ goal: original.goal, inputs: ['sample'] },
+        { variant: true, inputs: [value], goal: expect.not.stringContaining('sample') }] });
+      return schema.parse({ summary: 'unit', verdict: 'pass' });
+    };
+    await judge(ask, [original, held], proof);
+    expect(() => judge(ask, [original], proof)).toThrow(/缺少/);
+  });
+
   it('does not dispatch for a healthy observation or without write authorization', async () => {
     for (const mode of ['normal', 'readonly'] as const) {
       const test = scenario(mode);

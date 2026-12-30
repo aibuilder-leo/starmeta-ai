@@ -9,7 +9,7 @@ export const short = (s: string) => s.replace(/^sha256:/, '').slice(0, 8);
 export const endpoint = (id: string) => '/api/projects/' + encodeURIComponent(id) + '/web-check';
 const file = (id: string, hash: string) => endpoint(id) + '/evidence/' + encodeURIComponent(hash);
 const at = (stamp: string) => new Date(stamp).toLocaleString('zh-CN', { hour12: false });
-export const statuses = { running: '执行中', draft: '待确认', passed: '走查通过', reproduced: '已复现', review: '待审查',
+export const statuses = { running: '执行中', draft: '待确认', outline: '源码路径', passed: '走查通过', reproduced: '已复现', review: '待审查',
   blocked: '已受阻', stopped: '已停止', failed: '已停止返工' };
 const phases = { preview: '候选实拍', discover: '建图', walk: '首次走查', replay: '独立复现', verify: '独立验收' };
 const roles = { map: '建图', locate: '定位', repair: '修复', judge: '独立验收' };

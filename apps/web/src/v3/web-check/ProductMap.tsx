@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { WebCheckView, WebWalk } from '@starmeta-ai/contracts/rd/browser';
+import { ancillaryIndex, type WebCheckView, type WebWalk } from '@starmeta-ai/contracts/rd/browser';
 import { post, rd } from '../http';
 import { Dialog } from '../ui';
 import { WorkspaceIcon } from '../shell/WorkspaceIcon';
 import { endpoint, Playback, Receipts, rules, short, Shot, statuses, stepLabels } from './Evidence';
+import { SourcePaths } from './SourcePaths';
 import { PathGraph } from './PathGraph';
 import { pathItems, states, type Item } from './path-items';
 import './product-map.css';
@@ -28,8 +29,9 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
   const panel = useRef<HTMLElement>(null);
   const run = view?.current;
   const busy = run?.status === 'running';
-  const map = !run?.survey && (!run || run.mapRevision === view?.map?.revision) ? view?.map : undefined;
+  const map = !run?.outline && !run?.survey && (!run || run.mapRevision === view?.map?.revision) ? view?.map : undefined;
   const survey = run?.survey ?? map;
+  const auxiliary = survey?.site && ancillaryIndex(survey.site.entry);
   const blockedEntry = !survey && run?.status === 'blocked' && run.passes.find(p => p.phase === 'discover')?.entry;
   const recorded = map?.sha ?? run?.sha;
   const stale = view?.sha && recorded && view.sha !== recorded;
@@ -48,6 +50,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
   const phase = shown && (proposed ? '候选 ' + proposed.attempt + ' · 未合入' :
     shown.phase === 'replay' ? '独立复现' : shown.phase === 'preview' ? '建图实拍' : '基线走查');
   const enabled = !!view?.enabled && !historyId && !pending && !busy && !!actor;
+  const executable = enabled && !auxiliary;
   const available = filtered.filter(item => item.route);
   const statusesInMap = (Object.keys(states) as Item['status'][]).filter(k => items.some(i => i.status === k));
   const identifier = map?.revision ?? (survey ? run?.id : undefined);
@@ -95,8 +98,8 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
         </select>}
         {historyId ? <button onClick={() => history('')}>回到最新</button> :
           busy ? <button disabled={pending} onClick={() => void apply('stop')}>停止本次运行</button> :
-          <><button className={!map ? 'wc-primary' : ''} disabled={!enabled} onClick={() => open('discover')}>{survey ? '重新建图' : '自动建图'}</button>
-            {map && <button className="wc-primary" disabled={!enabled || !selection.length} onClick={() => open('run')}>
+          <><button className={!map ? 'wc-primary' : ''} disabled={!enabled} onClick={() => open('discover')}>{survey || run?.outline ? '重新建图' : '自动建图'}</button>
+            {map && !auxiliary && <button className="wc-primary" disabled={!executable || !selection.length} onClick={() => open('run')}>
               走查所选路径{selection.length ? ' · ' + selection.length : ''}</button>}</>}
       </div>
     </div>
@@ -109,7 +112,8 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
       {new Date(view.follow.until).toLocaleTimeString('zh-CN')} 到期
       <button disabled={pending} onClick={() => void apply('unfollow')}>关闭变更复查</button>
     </div>}
-    {run && <div className="wc-bar" role="status">{run.triggeredBy && <span>变更触发</span>}<b data-state={run.status}>{statuses[run.status]}</b>{run.message}
+    {run && <div className="wc-bar" role="status">{run.triggeredBy && <span>变更触发</span>}<b data-state={auxiliary ? 'restricted' : run.status}>{auxiliary ? '历史辅助页面' : statuses[run.status]}</b>
+      {auxiliary ? '该记录仅涉及文档、宣传页或示例，不能代表产品功能。请重新建图。' : run.message}
       <code title={run.sha}>基线 {short(run.sha)}</code>{view?.sha && view.sha !== run.sha && <span>历史提交</span>}</div>}
     {stale && <p className="wc-bar">这是旧版地图，请只参考与当前提交一致的实测结果。如果页面入口有变化，请重新建图。</p>}
     {survey?.site && <div className="wc-scope">
@@ -118,10 +122,11 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
     </div>}
     {blockedEntry && <details className="wc-scope"><summary>查看受阻时的页面实拍</summary>
       <Shot project={project.id} address={blockedEntry} label="受阻时的入口实拍"/></details>}
-    {view && !survey && !view.reason && <div className="wc-panel wc-empty"><WorkspaceIcon name="compass" size={36}/>
-      <h3>{busy ? '正在构建第一张地图' : run?.status === 'blocked' ? '当前入口未能完成建图' : '从仓库和隔离预览发现用户路径'}</h3>
-      <p>从仓库和已有测试发现可离线运行的网页，启动浏览器识别交互，再由模型整理路径。建图不会修改项目或启动桌面客户端。</p>
-      <div><span>1 读取当前提交</span><span>2 实拍入口</span><span>3 确认路径与预期</span></div></div>}
+    {run?.outline && <SourcePaths key={run.id} outline={run.outline}/>}
+    {view && !survey && !run?.outline && !view.reason && <div className="wc-panel wc-empty"><WorkspaceIcon name="compass" size={36}/>
+      <h3>{busy ? '正在构建第一张地图' : run?.status === 'blocked' ? '当前入口未能完成建图' : '从仓库和测试发现用户路径'}</h3>
+      <p>Web 项目在隔离浏览器中实拍。桌面客户端和后端服务可从页面、接口与测试中提取源码路径，单独标明未执行。建图不改代码。</p>
+      <div><span>1 读取当前提交</span><span>2 识别产品入口</span><span>3 确认路径与预期</span></div></div>}
     {survey && <div className="wc-grid">
       <section className="wc-panel wc-board" aria-label="产品地图">
         <div className="wc-head">
@@ -141,7 +146,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
               placeholder="搜索路径" onChange={e => search(e.target.value)}/></label>
           </div>
         </div>
-        <PathGraph project={project} items={filtered} active={active} tree={mode === 'tree'} enabled={enabled}
+        <PathGraph project={project} items={filtered} active={active} tree={mode === 'tree'} enabled={executable}
           selection={selection} onSelect={select} onFocus={id => {
             pick(id); play(undefined);
             if (panel.current && panel.current.offsetWidth >= (panel.current.parentElement?.clientWidth ?? Infinity) - 2)
@@ -150,7 +155,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
         <div className="wc-foot">
           <span><WorkspaceIcon name="review" size={15}/><code title={recorded}>{short(recorded ?? '')}</code>
             {map ? '· 地图 ' + short(map.revision) : '· 浏览器实拍'}</span>
-          {map && !historyId ? <button className="wc-link" disabled={!enabled || !selection.length && !available.length}
+          {map && !historyId && !auxiliary ? <button className="wc-link" disabled={!enabled || !selection.length && !available.length}
             onClick={() => select(selection.length ? [] : available.slice(0, 5).map(r => r.id))}>
             {selection.length ? '取消选择' : available.length > 5 ? '选前 5 条' : '选择全部'}</button> :
             <small>{survey.controls.length} 个控件</small>}
@@ -161,7 +166,7 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
           <div className="wc-detail-actions">
             <button className="wc-link" onClick={() => document.getElementById('wc-evidence')?.scrollIntoView({ block: 'start' })}>
               <WorkspaceIcon name="note" size={15}/>验证证据</button>
-            {active.route && !historyId && <button disabled={!enabled} onClick={() => { select([active.id]); open('run'); }}>走查这条路径</button>}
+            {active.route && !historyId && !auxiliary && <button disabled={!enabled} onClick={() => { select([active.id]); open('run'); }}>走查这条路径</button>}
           </div></> : <p>选择路径查看实拍与操作。</p>}
       </section>
     </div>}
@@ -189,7 +194,8 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
           <strong>{project.name} · {short(view?.sha ?? '')}</strong>
           <p>只在无外网、无业务凭证的独立沙箱中运行仓库预览。浏览器拦截写请求，模型只接收筛选后的页面和源码信息。</p>
           {sheet === 'discover' && <>
-            <p>在未登录的临时窗口打开网页，探索导航和子页面。模型会整理最多 10 条候选，浏览器尝试点击、选择和输入测试文字，逐步保留实拍。</p>
+            <p>先识别产品入口。对桌面客户端和后端服务，模型只依据页面或接口声明和关联测试规划路径，不启动客户端、不请求服务、不计作验收。</p>
+            <p>对可运行的 Web 项目，在未登录的临时窗口打开网页，探索导航和子页面。模型会整理最多 10 条候选，浏览器尝试点击、选择和输入测试文字，逐步保留实拍。</p>
             <p>仅生成候选，不派发修复。未获得模型回执时只显示页面观察。受限入口、需要额外构建的应用和原生客户端不会自动执行。</p>
           </>}
           <label>执行员工 <select value={actor?.id ?? ''} disabled={sheet === 'run'} onChange={e => assign(e.target.value)}>

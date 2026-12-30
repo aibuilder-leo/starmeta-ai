@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { WebScene, WebSite, WebControl, WebCheckCommand, WebPath, WebWalk } from '../src/rd';
+import { ProductOutline, WebRun, ancillaryIndex, WebScene, WebSite, WebControl, WebCheckCommand, WebPath, WebWalk } from '../src/rd';
 
 const hash = 'sha256:' + '1'.repeat(64);
 const run = { action: 'run', employeeId: 'member', requestId: crypto.randomUUID(), confirmed: true, sha: 'a'.repeat(40), revision: hash, scope: ['w1'], repair: false };
 describe('Web 项目走查', () => {
+  it('keeps service and desktop source paths separate from executable maps and runtime verdicts', () => {
+    const at = new Date().toISOString();
+    const step = { file: 'api/sessions.py', line: 11, title: 'POST /sessions' };
+    const path = { title: '会话', goal: '创建后查找相同的会话', steps: [step] };
+    const outline = { kind: 'service', excluded: ['docs-site/landing/index.html'], paths: [path] };
+    const record = { ...run, id: crypto.randomUUID(), projectId: 'x', actor: 'user', employeeRevision: 'v1',
+      startedAt: at, environment: hash, scope: [], passes: [], candidates: [], calls: [], message: '', status: 'outline', outline };
+    const { action: _a, revision: _r, confirmed: _c, ...body } = record;
+    expect(WebRun.parse(body).outline).toEqual(outline);
+    for (const patch of [{ repair: true }, { status: 'passed' }, { scope: ['w1'] }, { mapRevision: hash }, { outline: undefined }])
+      expect(WebRun.safeParse({ ...body, ...patch }).success).toBe(false);
+    for (const patch of [{ file: '../admin' }, { file: '/etc/a' }, { image: hash }, { line: 0 }])
+      expect(ProductOutline.safeParse({ ...outline, paths: [{ ...path, steps: [{ ...step, ...patch }] }] }).success).toBe(false);
+    expect(ancillaryIndex(outline.excluded[0]!)).toBe(true);
+    expect(ancillaryIndex('apps/config-docs/index.html')).toBe(false);
+  });
   it('binds confirmation to a scope, a map and an exact head without runtime overrides', () => {
     expect(WebCheckCommand.parse(run)).toEqual(run);
     expect(WebCheckCommand.parse({ ...run, follow: true })).toMatchObject({ follow: true });
@@ -19,6 +35,12 @@ describe('Web 项目走查', () => {
     const verdict = { ...frame, observations: [{ check: '目录', expected: '是', actual: '是', ok: true }] };
     for (const patch of [{ frame: verdict }, { next: [{ key: 'c3', frame: verdict }] }, { aliases: ['#link'] }])
       expect(WebScene.safeParse({ ...scene, ...patch }).success).toBe(false);
+  });
+  it('accepts bounded text limits, never a caller-supplied validation program', () => {
+    const control = { key: 'c1', role: 'textbox', name: '标题', blocked: false, maxLength: 120 };
+    expect(WebControl.parse(control)).toEqual(control);
+    for (const patch of [{ maxLength: 241 }, { maxLength: -1 }, { maxLength: '2' }, { role: 'button' }])
+      expect(WebControl.safeParse({ ...control, ...patch }).success).toBe(false);
   });
   it('keeps observed live region identifiers read-only and distinct from actions', () => {
     const control = { key: 'c1', role: 'status', name: '实时结果', blocked: false, liveId: 'outputTotal', readOnly: true };
