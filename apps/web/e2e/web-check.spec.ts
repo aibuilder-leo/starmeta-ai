@@ -69,3 +69,162 @@ test('区分动态结果、空提示与隐形通知，只采集非交互且唯�
   const found = (await controls(page)).filter(c => c.role === 'status');
   expect(found).toEqual([expect.objectContaining({ name: 'total · 当前 ۴۶', liveId: 'total', readOnly: true })]);
 });
+
+test('页内导航要求原段落、可见标题和真实视口位置同时匹配', async ({ page }) => {
+  const { sectionAt } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  await page.route('**/probe', r => r.fulfill({ contentType: 'text/html; charset=utf-8',
+    body: '<a href="#topics">主题</a><a href="#missing">损坏链接</a><a href="#delete">删除</a>' +
+      '<div style="height:1600px"></div><section id="topics"><h2>主题一览</h2></section><div style="height:1200px"></div>' }));
+  await page.goto('/probe');
+  const list = await controls(page);
+  const section = list.find(c => c.name === '主题')?.section;
+  expect(section).toEqual({ id: 'topics', title: '主题一览' });
+  expect(list.filter(c => c.blocked).map(c => c.name)).toEqual(['损坏链接', '删除']);
+  expect(await sectionAt(page, section)).not.toBe('主题一览');
+  await page.getByRole('link', { name: '主题' }).click();
+  expect(await sectionAt(page, section)).toBe('主题一览');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  expect(await sectionAt(page, section)).not.toBe('主题一览');
+  await page.locator('h2').evaluate(node => { node.style.opacity = '0'; node.scrollIntoView(); });
+  expect(await sectionAt(page, section)).not.toBe('主题一览');
+});
+
+test('开发预览仅重试加载，遇到身份限制或写请求立即停止', async ({ browser }) => {
+  const { createServer } = await import('node:http');
+  const { openPreview } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  let visits = 0, writes = 0;
+  const server = createServer((req, res) => {
+    if (req.method !== 'GET') ++writes;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.url === '/login') { res.statusCode = 401; res.end('<input type="password"><button>进入</button>'); }
+    else if (req.url === '/submit') res.end('<button>菜单</button><script>fetch("/save",{method:"POST"}).catch(()=>{})</script>');
+    else if (req.url === '/warm' && !visits++) res.end('<p role="status">数据加载失败</p><button>重试</button>');
+    else if (req.url === '/error') { res.statusCode = 503; res.end('<button>菜单</button>'); }
+    else res.end('<button>控制台</button>');
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw Error('missing port');
+    const base = 'http://127.0.0.1:' + addr.port;
+    const healthy = await openPreview(browser, '/warm', true, base);
+    try {
+      expect(healthy.stats).toMatchObject({ unstable: false, retries: 1 });
+      await expect(healthy.page.getByRole('button', { name: '控制台' })).toBeVisible();
+    } finally { await healthy.context.close(); }
+    const broken = await openPreview(browser, '/error', false, base);
+    try { expect(broken.stats.unstable).toBe(true); } finally { await broken.context.close(); }
+    await expect(openPreview(browser, '/submit', true, base)).rejects.toThrow('write');
+    expect(writes).toBe(0);
+    await expect(openPreview(browser, '/login', true, base)).rejects.toThrow('identity');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('直接打开和刷新保留走查项目，基线故障可重查且不会误派任务', async ({ page }) => {
+  const projects = [{ id: 'east', name: '外站' }, { id: 'west', name: '服务中心' }];
+  let connected = false;
+  const requests: string[] = [];
+  await page.route('**/rd-api/api/**', route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    if (path.endsWith('/overview')) return route.fulfill({ json: { projects, employees: [], webCheckProjectIds: ['east', 'west'],
+      intakeProjectIds: ['east'], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/chats')) return route.fulfill({ json: { chats: [] } });
+    if (path.endsWith('/web-check')) {
+      requests.push(req.method() + ' ' + path);
+      return route.fulfill({ json: { employees: [{ id: 'e1', name: '小研', repair: false }], history: [],
+        ...(connected ? { enabled: true, sha: 'a'.repeat(40), source: 'github' } : { enabled: false, reason: '仓库暂时不可用' }) } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/check/west?shell=3');
+  await expect(page.getByText('仓库暂时不可用')).toBeVisible();
+  const discover = page.getByRole('button', { name: '自动建图' });
+  await expect(discover).toBeDisabled();
+  connected = true;
+  await page.getByRole('button', { name: '重新检查' }).click();
+  await expect(discover).toBeEnabled();
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: '走查项目' })).toHaveValue('west');
+  await expect(discover).toBeEnabled();
+  expect(requests.every(item => item === 'GET /rd-api/api/projects/west/web-check')).toBe(true);
+});
+
+test('探索相同目的地只保留一份页面，深入筛选并拦下写入', async ({ browser }) => {
+  const { createServer } = await import('node:http');
+  const { openPreview, inventory, explore } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  let writes = 0;
+  const server = createServer((req, res) => {
+    if (req.method !== 'GET') writes++;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (req.url === '/tasks') res.end('<main><h1>协作列表</h1><select aria-label="按状态筛选"><option>全部</option><option>待处理</option></select><button>导出</button></main>');
+    else res.end('<nav><a href="/tasks">任务</a><a href="/tasks">所有任务</a><button onclick="fetch(\'/write\',{method:\'POST\'})">其他页面</button></nav>');
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw Error('missing port');
+    const base = 'http://127.0.0.1:' + addr.port;
+    const opened = await openPreview(browser, '/', false, base);
+    const visible: WebControl[] = await inventory(opened.page).finally(() => opened.context.close());
+    const scenes = await explore(browser, '/', false, visible, [...visible], base);
+    expect(scenes).toHaveLength(1);
+    expect(scenes[0]).toMatchObject({ via: 'c1', title: '协作列表', aliases: ['c2'],
+      next: [{ frame: { action: '选择 · 按状态筛选 → 待处理', state: '当前选项 · 待处理', observations: [] } }] });
+    expect(scenes[0].next[0].frame.image).not.toEqual(scenes[0].frame.image);
+    expect(visible.find(c => c.name === '按状态筛选')).toMatchObject({ after: 'c1' });
+    expect(visible.find(c => c.name === '导出')).toMatchObject({ blocked: true });
+    expect(writes).toBe(0);
+  } finally { server.closeAllConnections(); server.close(); }
+});
+
+test('受阻的浏览器观察和已实拍的候选都能逐步回放，不能替代独立走查', async ({ page }) => {
+  const projects = [{ id: 'board', name: '计划台' }];
+  const stamp = new Date().toISOString();
+  const image = (c: string) => 'sha256:' + c.repeat(64);
+  const capture = (action: string, id: string) => ({ action, image: image(id), at: stamp, observations: [] });
+  const first = capture('打开隔离预览', '1');
+  const second = capture('点击 · 日历', '2');
+  const survey = { entry: first.image, preview: 'static', entryPath: '/', sources: ['index.html'],
+    controls: [{ key: 'c1', name: '日历', role: 'link', blocked: false }, { key: 'c2', name: '提交', role: 'button', blocked: true }],
+    scenes: [{ via: 'c1', title: '本周计划', labels: ['星期一'], frame: second }] };
+  const sha = 'a'.repeat(40);
+  const run = { id: 'demo', startedAt: stamp, sha, calls: [], candidates: [], passes: [] };
+  const route = { id: 'w1', area: '计划', title: '查看本周计划', goal: '可以查看日历', actions: [['c1', 'click', '']], expect: [['page', 'text', '本周计划']] };
+  const sample = { id: 'sample', route: 'w1', outcome: 'pass', frames: [first, second] };
+  let drafted = false;
+  await page.setContent('<h1>计划台</h1>');
+  const jpg = await page.screenshot({ type: 'jpeg' });
+  await page.route('**/rd-api/api/**', r => {
+    const path = new URL(r.request().url()).pathname;
+    if (path.endsWith('/overview')) return r.fulfill({ json: { projects, employees: [], webCheckProjectIds: ['board'],
+      intakeProjectIds: [], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/chats')) return r.fulfill({ json: { chats: [] } });
+    if (path.includes('/web-check/evidence/')) return r.fulfill({ contentType: 'image/jpeg', body: jpg });
+    if (path.endsWith('/web-check')) return r.fulfill({ json: { enabled: true, sha, history: [],
+      employees: [{ id: 'e1', name: '小研', repair: false }],
+      ...(drafted ? { current: { ...run, mapRevision: image('3'), status: 'draft', message: '候选已生成' },
+        map: { ...survey, sha, revision: image('3'), at: stamp, discovery: { summary: '建图依据' }, routes: [route], samples: [sample] } } :
+        { current: { ...run, status: 'blocked', message: '模型服务返回 HTTP 403', survey } }) } });
+    return r.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/check/board?shell=3');
+  const details = page.getByRole('region', { name: '路径详情' });
+  await expect(page.getByText('模型服务返回 HTTP 403')).toBeVisible();
+  await expect(details.getByText('仅观察')).toBeVisible();
+  await expect(details.getByRole('img', { name: '点击 · 日历' })).toBeVisible();
+  await details.getByRole('button', { name: '上一步' }).click();
+  await expect(details.getByRole('img', { name: '打开隔离预览' })).toBeVisible();
+  await page.getByRole('button', { name: '受限 1' }).click();
+  await expect(details.getByText('受限入口')).toBeVisible();
+  await expect(page.getByRole('button', { name: '走查这条路径' })).toHaveCount(0);
+  drafted = true;
+  await page.reload();
+  await expect(details.getByText('已实拍')).toBeVisible();
+  await expect(page.getByText('走查通过')).toHaveCount(0);
+  await details.getByRole('button', { name: '走查这条路径' }).click();
+  await expect(page.getByRole('dialog').getByText('查看本周计划')).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('checkbox').first()).not.toBeChecked();
+});

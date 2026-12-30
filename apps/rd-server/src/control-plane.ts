@@ -326,7 +326,7 @@ export class ControlPlane {
     if (settings.codeHostKind !== 'github' && !/github\.com[:/]/i.test(origin) &&
         !repositories?.connection(projectId)?.remote.includes('github.com/')) return;
     if (!repositories) throw Error('github_head_unavailable');
-    return repositories.analysisHead(project);
+    return repositories.analysisHead(project, { deferPublicCheckout: true });
   }
 
   webCheckCapacity(projectId: string) {

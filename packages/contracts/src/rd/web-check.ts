@@ -7,19 +7,27 @@ const value = z.string().max(240);
 const stamp = z.iso.datetime();
 const key = z.string().regex(/^c[1-9]\d{0,2}$/);
 const routeId = z.string().regex(/^w[1-9]\d?$/);
+// Only Git-relative directory indexes. No user-supplied URL, command or selector.
+export const WebIndex = z.string().max(120).regex(/^(?:[\w-][\w.-]*\/){1,6}index\.html$/)
+  .refine(file => !file.includes('..'));
+export const WebSite = z.strictObject({ entry: WebIndex, unbuilt: z.array(WebIndex).max(8), template: z.literal(true).optional() });
+export type WebSite = z.infer<typeof WebSite>;
 export const WebControl = z.strictObject({
+  after: key.optional(),
+  section: z.strictObject({ id: z.string().regex(/^[a-zA-Z][\w-]{0,63}$/), title: label }).optional(),
   key, role: z.enum(['button', 'link', 'tab', 'textbox', 'combobox', 'checkbox', 'radio', 'switch', 'spinbutton', 'searchbox', 'status']),
   name: label, unnamed: z.literal(true).optional(), byValue: z.literal(true).optional(), liveId: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(), readOnly: z.literal(true).optional(), group: label.optional(), pressed: z.boolean().optional(), selected: label.optional(), options: z.array(label).max(32).optional(), blocked: z.boolean(),
-}).refine(c => !c.byValue || (c.role === 'button' && !c.unnamed && /^\p{L}[\p{L}_-]{0,19}$|^[\p{Sm}*/%.-]$/u.test(c.name)), '仅限短按钮标识')
+}).refine(c => !c.section || c.role === 'link' && !c.blocked && !c.unnamed, '只有可用链接才能绑定页面段落')
+  .refine(c => !c.byValue || (c.role === 'button' && !c.unnamed && /^\p{L}[\p{L}_-]{0,19}$|^[\p{Sm}*/%.-]$/u.test(c.name)), '仅限短按钮标识')
   .refine(c => !c.liveId || (c.role === 'status' && c.readOnly && !c.unnamed), '动态内容仅用于读取结果');
 export type WebControl = z.infer<typeof WebControl>;
 
 // References are resolved against the observed controls, never CSS, JS or a URL.
 export const WebAction = z.tuple([key, z.enum(['click', 'fill', 'select', 'enter']), value]);
 export const WebExpectation = z.tuple([z.union([key, z.literal('page')]),
-  z.enum(['text', 'absent', 'content', 'value', 'pressed', 'selected', 'checked', 'visible']), value]);
+  z.enum(['text', 'absent', 'content', 'value', 'pressed', 'selected', 'checked', 'visible', 'section']), value]);
 export const WebPath = z.strictObject({
-  title: label, goal: label, actions: z.array(WebAction).min(1).max(10),
+  area: z.string().trim().min(1).max(30).optional(), title: label, goal: label, actions: z.array(WebAction).min(1).max(10),
   expect: z.array(WebExpectation).min(1).max(6),
 });
 export type WebPath = z.infer<typeof WebPath>;
@@ -31,15 +39,8 @@ export const WebCall = z.strictObject({
   verdict: z.enum(['pass', 'fail', 'unclear']).optional(),
 });
 export type WebCall = z.infer<typeof WebCall>;
-export const WebMapBody = z.strictObject({
-  projectId: label, sha: GitCommitSha, environment: ContentHash, at: stamp,
-  preview: z.enum(['static', 'dev']), entryPath: z.string().regex(/^\/(?:#\/[a-z0-9_/?=&.-]{0,96})?$/i), sources: z.array(label).max(40), controls: z.array(WebControl).max(160),
-  routes: z.array(WebRoute).max(10), entry: ContentHash, discovery: WebCall,
-});
-export const WebMap = WebMapBody.extend({ revision: ContentHash });
-export type WebMap = z.infer<typeof WebMap>;
 export const WebFrame = z.strictObject({
-  at: stamp, action: z.string().min(1).max(420), image: ContentHash,
+  at: stamp, action: z.string().min(1).max(420), state: value.optional(), image: ContentHash,
   observations: z.array(z.strictObject({ check: label, expected: value, actual: value, ok: z.boolean() })).max(6),
 });
 export type WebFrame = z.infer<typeof WebFrame>;
@@ -50,9 +51,31 @@ export const WebWalk = z.strictObject({
   (w.outcome === 'pass') === w.frames.at(-1)!.observations.every(o => o.ok) && w.denied === 0,
 '结论与实际断言或副作用不符');
 export type WebWalk = z.infer<typeof WebWalk>;
+// Discovery observations have no verdict. They remain available when inference fails.
+const observation = WebFrame.refine(f => !f.observations.length, '探索现场没有验收结论');
+export const WebScene = z.strictObject({
+  via: key, title: label, labels: z.array(label).max(14), frame: observation,
+  aliases: z.array(key).max(9).optional(),
+  next: z.array(z.strictObject({ key, frame: observation })).max(3).optional(),
+});
+export type WebScene = z.infer<typeof WebScene>;
+export const WebHint = z.strictObject({ file: label, line: z.int().positive(), title: label });
+export type WebHint = z.infer<typeof WebHint>;
+export const WebSurvey = z.strictObject({
+  site: WebSite.optional(), preview: z.enum(['static', 'dev']), entryPath: z.string().regex(/^\/(?:#\/[a-z0-9_/?=&.-]{0,96})?$/i), sources: z.array(label).max(40), controls: z.array(WebControl).max(160),
+  entry: ContentHash, scenes: z.array(WebScene).max(10).optional(), hints: z.array(WebHint).max(32).optional(),
+});
+export type WebSurvey = z.infer<typeof WebSurvey>;
+export const WebMapBody = WebSurvey.extend({
+  projectId: label, sha: GitCommitSha, environment: ContentHash, at: stamp,
+  routes: z.array(WebRoute).max(10), samples: z.array(WebWalk).max(10).optional(), discovery: WebCall,
+});
+export const WebMap = WebMapBody.extend({ revision: ContentHash });
+export type WebMap = z.infer<typeof WebMap>;
 export const WebPass = z.strictObject({
-  id: z.uuid(), phase: z.enum(['discover', 'walk', 'replay', 'verify']), sha: GitCommitSha,
+  id: z.uuid(), phase: z.enum(['discover', 'preview', 'walk', 'replay', 'verify']), sha: GitCommitSha,
   startedAt: stamp, endedAt: stamp, sandbox: label, browser: label, snapshot: ContentHash,
+  startupRetries: z.int().min(1).max(4).optional(),
   entry: ContentHash, walks: z.array(WebWalk).max(20),
 });
 export type WebPass = z.infer<typeof WebPass>;
@@ -62,7 +85,7 @@ export const WebCandidate = z.strictObject({
 });
 export const WebRun = z.strictObject({
   id: z.uuid(), requestId: z.uuid(), projectId: label, actor: label, employeeId: label, employeeRevision: label, sha: GitCommitSha, environment: ContentHash,
-  mapRevision: ContentHash.optional(), scope: z.array(routeId).max(10), repair: z.boolean(),
+  survey: WebSurvey.optional(), mapRevision: ContentHash.optional(), scope: z.array(routeId).max(10), repair: z.boolean(),
   source: z.enum(['checkout', 'github']).optional(), triggeredBy: z.uuid().optional(), worker: ContentHash.optional(),
   startedAt: stamp, endedAt: stamp.optional(), status: z.enum(['running', 'draft', 'passed', 'reproduced', 'review', 'blocked', 'stopped', 'failed']),
   message: value, passes: z.array(WebPass).max(5), calls: z.array(WebCall).max(24), candidates: z.array(WebCandidate).max(3),

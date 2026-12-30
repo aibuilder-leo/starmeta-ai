@@ -318,7 +318,7 @@ export class RepositoryConnections {
     return this.db.get<ConnectionRow>('SELECT * FROM repository_connections WHERE project_id=?', id);
   }
 
-  private async mountedHead(project: ProjectRow, origin: string) {
+  private async mountedHead(project: ProjectRow, origin: string, defer: boolean) {
     const address = personalRepositoryAddress(origin, null);
     const settings = JSON.parse(project.settings_json) as { codeHostKind?: string; remoteProjectRef?: string };
     if (!isAbsolute(project.repo_path) || address?.provider !== 'github' || (settings.codeHostKind && !['fake', 'github'].includes(settings.codeHostKind)) ||
@@ -334,34 +334,43 @@ export class RepositoryConnections {
     const repoPath = join(this.documents, 'analysis-repos', key + '.git');
     const ref = 'refs/starmate/analysis/' + head.sha;
     const pinned = () => git(repoPath, ['rev-parse', '--verify', ref + '^{commit}'], this.documents).stdout.trim() === head.sha;
-    if (!pinned()) {
-      const home = mkdtempSync(join(this.documents, 'verify-'));
-      try {
-        let source = project.repo_path;
-        if (gitOk(source, ['rev-parse', '--is-shallow-repository'], home) !== 'false' ||
-            git(source, ['cat-file', '-e', head.sha + '^{commit}'], home).status !== 0) {
-          source = join(home, 'source.git');
-          const checkout = this.options.anonymousCheckout ?? anonymousCheckout;
-          await checkout(home, source, head, this.options.connector, this.documents);
-          const sha = gitOk(source, ['rev-parse', '--verify', 'refs/heads/' + head.branch + '^{commit}'], home);
-          const live = await inspect();
-          if (sha !== head.sha || live.providerId !== head.providerId || live.branch !== head.branch || live.sha !== head.sha)
-            throw new RdError(ErrorCodes.conflict, '公开仓库或默认分支已变化');
-        }
-        gitOk(home, ['init', '--quiet', '--bare', repoPath], home);
-        await exec('git', ['-c', 'core.hooksPath=/dev/null', 'fetch', '--no-tags', '--no-recurse-submodules',
-          '--no-write-fetch-head', '--no-auto-maintenance', '--', source, head.sha + ':' + ref],
-          { cwd: repoPath, env: gitEnv(home), timeout: 30_000, maxBuffer: 128_000 });
-        if (!pinned()) throw new RdError(ErrorCodes.not_ready, '提交不可用');
-      } finally { rmSync(home, { recursive: true, force: true }); }
-    }
-    if (this.connection(project.id) || gitOk(project.repo_path, ['remote', 'get-url', 'origin'], this.documents) !== origin)
-      throw new RdError(ErrorCodes.conflict, '项目绑定已变化');
+    // Only an authorized job needs Git objects. Listing a web map must never wait for a clone.
+    const prepare = async (signal?: AbortSignal) => {
+      signal?.throwIfAborted();
+      if (!pinned()) {
+        const home = mkdtempSync(join(this.documents, 'verify-'));
+        try {
+          let source = project.repo_path;
+          if (gitOk(source, ['rev-parse', '--is-shallow-repository'], home) !== 'false' ||
+              git(source, ['cat-file', '-e', head.sha + '^{commit}'], home).status !== 0) {
+            source = join(home, 'source.git');
+            const checkout = this.options.anonymousCheckout ?? anonymousCheckout;
+            await checkout(home, source, head, this.options.connector, this.documents, signal);
+            signal?.throwIfAborted();
+            const sha = gitOk(source, ['rev-parse', '--verify', 'refs/heads/' + head.branch + '^{commit}'], home);
+            const live = await inspect();
+            if (sha !== head.sha || live.providerId !== head.providerId || live.branch !== head.branch || live.sha !== head.sha)
+              throw new RdError(ErrorCodes.conflict, '公开仓库或默认分支已变化');
+          }
+          gitOk(home, ['init', '--quiet', '--bare', repoPath], home);
+          await exec('git', ['-c', 'core.hooksPath=/dev/null', 'fetch', '--no-tags', '--no-recurse-submodules',
+            '--no-write-fetch-head', '--no-auto-maintenance', '--', source, head.sha + ':' + ref],
+            { cwd: repoPath, env: gitEnv(home), signal, timeout: 30_000, maxBuffer: 128_000 });
+          if (!pinned()) throw new RdError(ErrorCodes.not_ready, '提交不可用');
+        } finally { rmSync(home, { recursive: true, force: true }); }
+      }
+      if (this.connection(project.id) || gitOk(project.repo_path, ['remote', 'get-url', 'origin'], this.documents) !== origin)
+        throw new RdError(ErrorCodes.conflict, '项目绑定已变化');
+    };
+    if (defer) return { sha: head.sha, repoPath, prepare };
+    await prepare();
     return { sha: head.sha, repoPath };
   }
 
   /** Only for confirmed read-only work. Keep the checkout and every running task on their original refs. */
-  async analysisHead(project: ProjectRow) {
+  async analysisHead(project: ProjectRow, { deferPublicCheckout = false } = {}): Promise<{
+    sha: string; repoPath: string; prepare?: (signal: AbortSignal) => Promise<void>;
+  }> {
     const row = this.connection(project.id);
     const remote = git(project.repo_path, ['remote','get-url','origin'], this.documents);
     const origin = remote.stdout.trim();
@@ -369,7 +378,7 @@ export class RepositoryConnections {
     if (remote.status !== 0 || !origin) throw unavailable();
     const has = (sha:string) => git(project.repo_path, ['cat-file','-e',sha+'^{commit}'], this.documents).status===0;
     if (!row) {
-      try { return await this.mountedHead(project, origin); }
+      try { return await this.mountedHead(project, origin, deferPublicCheckout); }
       catch { throw unavailable(); }
     }
     if (!row || row.source==='ezone-token' || personalCheckout(row) || !row.provider_repo_id ||

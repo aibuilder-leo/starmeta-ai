@@ -44,10 +44,10 @@ export async function inspectPublic(name: string, fetchImpl: typeof fetch, conne
 }
 
 // Use only the public endpoint, without credential helpers, redirects or a worktree checkout.
-export async function anonymousCheckout(home: string, dir: string, head: PublicHead, connector?: GithubConnector, documents = home) {
+export async function anonymousCheckout(home: string, dir: string, head: PublicHead, connector?: GithubConnector, documents = home, signal?: AbortSignal) {
   const remote = connector?.publicRemote(head.repository) ?? 'https://github.com/' + head.repository + '.git';
   await checkoutGithub({ root:join(documents,'github-cache'), actor:'public', repositoryId:String(head.providerId),
-    branch:head.branch, sha:head.sha, remote, home, destination:dir,
+    branch:head.branch, sha:head.sha, remote, home, destination:dir, signal,
     authorization: connector && 'Authorization: ' + connector.authorization });
 }
 

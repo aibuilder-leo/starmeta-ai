@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -57,6 +57,34 @@ function walk(ok: boolean, variant = false, value = 'sample'): WebWalk {
 }
 
 describe('Web 项目走查边界', () => {
+  it('chooses a self-contained nested page without implying an unbuilt app was exercised', () => {
+    const { dir, git } = source();
+    git('rm', 'index.html');
+    for (const folder of ['app', 'pages/intro', 'test', 'private']) mkdirSync(join(dir, folder), { recursive: true });
+    writeFileSync(join(dir, 'app/index.html'), '<main></main><script type="module" src="/missing.js"></script>');
+    writeFileSync(join(dir, 'private/index.html'), '<button>private</button>');
+    writeFileSync(join(dir, 'test/index.html'), '<button>fixture</button>');
+    writeFileSync(join(dir, 'pages/intro/index.html'), '<a href="#news">动态</a><script src="./index.js?v=1"></script>');
+    writeFileSync(join(dir, 'pages/intro/index.js'), 'export {};');
+    git('add', 'app', 'test', 'private', 'pages');
+    git('commit', '-qm', 'nested');
+    const read = () => new WebSource(dir, dir, randomUUID(), head(dir, 'main', dir), ['private/index.html']).discover();
+    expect(read()).toMatchObject({ entryPath: '/', preview: 'static', sources: ['pages/intro/index.html'],
+      site: { entry: 'pages/intro/index.html', unbuilt: ['app/index.html'] } });
+    git('rm', 'pages/intro/index.js');
+    git('commit', '-qm', 'incomplete');
+    expect(read).toThrow(/构建/);
+  });
+
+  it('requires positive evidence pinned to the original target of a section link', () => {
+    const links: WebControl[] = [{ key: 'c1', role: 'link', name: '功能', blocked: false, section: { id: 'intro', title: '主要功能' } }];
+    const action: WebRoute = { ...route, actions: [['c1', 'click', '']], expect: [['c1', 'section', '主要功能']] };
+    expect(allowedPath(action, links)).toBe(true);
+    expect(allowedPath({ ...action, expect: [['page', 'text', '主要功能']] }, links)).toBe(false);
+    expect(allowedPath({ ...action, expect: [['c1', 'section', '无关内容']] }, links)).toBe(false);
+    expect(allowedPath({ ...route, expect: [['page', 'absent', '上一页提示语']] }, controls)).toBe(false);
+  });
+
   it('keeps unique semantic actions with reachable controls and non-trivial checks', async () => {
     const invalid: WebRoute[] = [
       { ...route, actions: [['c2', 'click', '']] }, { ...route, actions: [['c3', 'click', '']] },
@@ -69,6 +97,20 @@ describe('Web 项目走查边界', () => {
       { ...program, actions: [['c2', 'click', '']] }, { ...program, expect: [['page', 'text', '已可见']] }, program, program] });
     expect(await mapPaths(ask, controls, '已可见', '')).toEqual([route]);
     expect(variation({ ...route, expect: [['c3', 'content', '5']] }, 'nonce')).toBeUndefined();
+  });
+
+  it('binds both child actions and observations to the observed parent navigation', () => {
+    const links: WebControl[] = [
+      { key: 'c1', role: 'link', name: '内容', blocked: false },
+      { key: 'c2', role: 'link', name: '我的', blocked: false },
+      { key: 'c3', after: 'c1', role: 'combobox', name: '筛选', options: ['全部', '公开'], blocked: false },
+    ];
+    const select: WebRoute = { ...route, area: '内容', actions: [['c1', 'click', ''], ['c3', 'select', '公开']],
+      expect: [['c3', 'selected', '公开']] };
+    expect(allowedPath(select, links)).toBe(true);
+    expect(allowedPath({ ...select, actions: [['c2', 'click', ''], select.actions[1]!] }, links)).toBe(false);
+    expect(allowedPath({ ...select, actions: [['c2', 'click', '']] }, links)).toBe(false);
+    expect(allowedPath({ ...select, actions: [...select.actions].reverse() }, links)).toBe(false);
   });
 
   it('requires exact plan coverage, separate sessions and independent assertion truth', () => {
