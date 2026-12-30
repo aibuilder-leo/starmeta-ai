@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { ancillaryIndex, GitCommitSha, WebIndex, type WebMap, type WebHint, type WebSite } from '@starmeta-ai/contracts/rd';
 import { gitEnv, gitOk } from '../git';
 import { assertProtectedRepositoryPath } from '../runtime-files';
+import { swapsStateText } from './state-text';
 
 export class WebBlocked extends Error {}
+export class StateTextSwap extends WebBlocked {}
 export function requireWeb(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new WebBlocked(reason);
 }
@@ -152,8 +154,9 @@ export class WebSource {
 
   // Rank changed components first. Never expose old blobs, a solution diff, or testing code.
   shortlist(sha: string, reference: string, keywords: string[]) {
-    const changed = new Set(reference === sha ? [] :
-      this.git(['diff', '--name-only', '-z', reference, sha]).split('\0'));
+    // Compare the map with the failing checkout, never with our own work in progress.
+    const changed = new Set(reference === this.base ? [] :
+      this.git(['diff', '--name-only', '--no-renames', '-z', reference, this.base]).split('\0'));
     const matches = new Set<string>();
     const words = [...new Set(keywords.filter(s => s.length >= 2 && s.length <= 32 && !s.includes('\n')))].slice(0, 10);
     if (words.length) {
@@ -162,20 +165,45 @@ export class WebSource {
       if (!result.status) for (const path of result.stdout.split('\0')) matches.add(path.slice(sha.length + 1));
     }
     const score = (f: string) => Number(changed.has(f)) * 20 + Number(matches.has(f)) * 10 + Number(!f.endsWith('.css'));
-    return [...this.writable].sort((a, b) => score(b) - score(a)).slice(0, 80);
+    const files = [...this.writable].sort((a, b) => score(b) - score(a)).slice(0, 80);
+    return { files, changed: files.filter(file => changed.has(file)) };
   }
 
-  apply(sha: string, changes: Change[], allowed: string[]) {
+  private atMap(reference: string, file: string) {
+    requireWeb(this.writable.includes(file), '超出允许的源码范围');
+    return this.git(['ls-tree', reference, '--', file]).startsWith('100644 blob ') ? this.read(reference, file) : '';
+  }
+
+  // Point to a narrow changed span in the failing file. Never transmit the removed bytes.
+  recentEdit(reference: string, file: string, code: string) {
+    const old = this.atMap(reference, file);
+    if (!old || old === code) return;
+    let start = 0, tail = 0;
+    while (start < old.length && old[start] === code[start]) start++;
+    const rest = Math.min(old.length, code.length) - start;
+    while (tail < rest && old.at(-tail - 1) === code.at(-tail - 1)) tail++;
+    const end = code.length - tail;
+    if (Math.max(end, old.length - tail) - start > 200) return;
+    return { line: code.slice(0, start).split('\n').length, left: code.slice(Math.max(0, start - 60), start),
+      text: code.slice(start, end), right: code.slice(end, end + 60) };
+  }
+
+  apply(sha: string, changes: Change[], allowed: string[], check?: { reference: string; expected: string[] }) {
     this.git(['read-tree', sha]);
     const files = [...new Set(changes.map(c => c.file))];
     for (const file of files) {
       requireWeb(allowed.includes(file) && this.writable.includes(file), '候选涉及未授权文件');
-      let body = this.read(sha, file);
+      const original = this.read(sha, file);
+      let body = original;
       for (const { before, after } of changes.filter(c => c.file === file)) {
         requireWeb(body && before.trim() && before !== after && body.split(before).length === 2 &&
           readable(after) && !/child_process|process\.env|document\.cookie|https?:\/\/|eval\s*\(/.test(after),
         '模型修改未唯一命中原文或涉及敏感操作');
         body = body.replace(before, () => after);
+      }
+      if (check && check.reference !== this.base && swapsStateText(file, original, body, check.expected, () =>
+        this.atMap(check.reference, file))) {
+        throw new StateTextSwap('修改调换了原有的状态提示，其他分支的行为还需要核实。');
       }
       const oid = this.git(['hash-object', '-w', '--stdin'], body).trim();
       this.git(['update-index', '--cacheinfo', '100644', oid, file]);

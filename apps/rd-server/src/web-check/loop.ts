@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { WebControl, WebMap, WebPass, WebRoute, WebRun, WebWalk } from '@starmeta-ai/contracts/rd';
-import { develop, judge, type Ask } from './model';
+import { develop, judge, type Ask, type RepairAttempt } from './model';
 import { now, requireWeb, type WebSource } from './source';
 
 type Path = WebRoute & { variant: boolean };
@@ -66,14 +66,15 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
   const evidence = await judge(ask, paths, replay.walks);
   requireWeb(evidence.verdict === 'fail', '还不能确定是产品问题，请核对两次操作的记录。');
   if (!run.repair) return finish('reproduced', '两个环境均与预期不符。请核对预期与产品约定。本次仅走查，未改代码。');
-  let issue = failures(replay)[0]!;
-  const previous: string[] = [];
+  let pending = failures(replay);
+  const previous: RepairAttempt[] = [];
   const salt = randomUUID().slice(0, 6);
   const variants = paths.map(p => variation(p, salt, map.controls)).filter((p): p is Path => !!p);
   const checks = [...paths, ...variants];
   let from = run.sha;
   for (let attempt = 1; attempt <= 3; attempt++) {
     announce(attempt === 1 ? '正在查找并修复第一个没通过的问题。' : '上次修改没通过验收，正在第 ' + (attempt - 1) + ' 次返工。');
+    const issue = pending[0]!;
     const route = checks.find(r => r.id === issue.route && r.variant === issue.variant)!;
     const patch = await develop(ask, repo, from, map.sha, map.controls, route, issue, previous);
     const candidate: WebRun['candidates'][number] = { sha: patch.sha, from, files: patch.files, patch: save(patch.diff),
@@ -90,9 +91,17 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
     candidate.status = reviewDecision(verify, result.verdict);
     if (candidate.status === 'accepted') return finish('review', '本版已通过独立验收，请负责人审查改动。代码尚未发布。');
     if (candidate.status === 'blocked') return finish('blocked', '验收结论和浏览器里的结果不一致，请核对操作记录。');
-    previous.push(...patch.files);
-    issue = failures(verify)[0]!;
-    from = patch.sha;
+    // A different wrong value is not progress. Compare the same assertion on the same input.
+    const remaining = failures(verify);
+    const retained = pending.some(before => {
+      const after = remaining.find(w => w.route === before.route && w.variant === before.variant);
+      return !after || before.frames.at(-1)!.observations.some((o, i) => !o.ok && after.frames.at(-1)!.observations[i]!.ok);
+    });
+    previous.push({ files: patch.files, retained });
+    if (retained) {
+      pending = remaining;
+      from = patch.sha;
+    }
   }
   finish('failed', '三版修改都没通过验收。已停止返工，请查看失败的操作记录。');
 }
