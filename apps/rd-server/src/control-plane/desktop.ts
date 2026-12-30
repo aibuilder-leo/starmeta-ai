@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError, type DesktopCodingCall, type DesktopMap, type DesktopReceipt, type DesktopRun } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, type Checkpoint, type DesktopCodingCall, type DesktopMap, type DesktopReceipt, type DesktopRun } from '@starmeta-ai/contracts/rd';
 import { boundMap, desktopHistory } from '../desktop/pilot';
 import { digest, routes } from '../desktop/recipes';
 import type { TaskRow } from '../store';
@@ -65,6 +65,22 @@ export async function reproduce(deps: ControlPlaneDeps, task: TaskRow) {
       };
     }
   }
+}
+
+// A blocked desktop receipt can survive a crash before the verification
+// checkpoint is written. Only replay the submitted, unchanged candidate.
+export function interruptedDesktop(deps: ControlPlaneDeps, task: TaskRow, latest: Checkpoint) {
+  if (latest.kind !== 'stage_done' || latest.stageIndex !== 2 || !latest.headSha) return false;
+  const map = boundMap(deps.store, task.id);
+  if (!map) return false;
+  const record = desktopHistory(deps.store, task.id).at(-1);
+  if (record?.status !== 'blocked' || record.sha !== latest.headSha || record.revision !== map.revision) return false;
+  const candidate = deps.store.artifacts(task.id).find(a => a.kind === 'candidate' || a.kind === 'candidate_rejected');
+  if (candidate?.kind !== 'candidate' || candidate.delivery_version !== (task.delivery_version || 1)
+    || candidate.base_sha !== task.base_sha || JSON.parse(candidate.data_json).claimedSha !== latest.headSha
+    || !task.workspace_path || !task.home_path || deps.workspace.digest(task.workspace_path, task.home_path) !== latest.workspaceDigest)
+    throw new RdError(ErrorCodes.conflict, '受阻的桌面候选已变化，无法按原提交恢复验收');
+  return true;
 }
 
 export function desktopFeedback(deps: ControlPlaneDeps, task: TaskRow) {

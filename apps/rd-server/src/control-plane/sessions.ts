@@ -35,7 +35,7 @@ import {
   validateQuestionAnswers, type StoredQuestion,
 } from '../platform-questions';
 import type { PlanRow, ProjectRow, RunRow, TaskRow } from '../store';
-import { checkDesktop, desktopFeedback, desktopReceipt, reproduce } from './desktop';
+import { checkDesktop, desktopFeedback, desktopReceipt, interruptedDesktop, reproduce } from './desktop';
 import { hasDesktopMap } from '../desktop/pilot';
 import { verifyCandidate, type VerifyResult } from '../verify';
 import {
@@ -1356,10 +1356,12 @@ export async function recoverSession(deps: ControlPlaneDeps, ref: string, body: 
     const latest = deps.store.checkpoints(task.id).filter((item) => item.kind !== 'before_runner_switch').at(-1);
     const plan = task.plan_version_id ? deps.store.getPlan(task.plan_version_id) : undefined;
     const children = deps.store.children(task.id);
+    // A failed replacement may still have the rejected delivery's verify_done.
+    const resumeVerification = plan && latest && latest.planHash === plan.plan_hash
+      && ((task.checkpoint === 'verify' && latest.kind === 'verify_done')
+        || (plan.delivery === 'diff' && interruptedDesktop(deps, task, latest)));
     const nodeType = !plan || task.checkpoint === 'understand' ? 'understand'
-      // A failed replacement may still have the rejected delivery's verify_done.
-      // Only resume verification for the current task stage and the same plan.
-      : task.checkpoint === 'verify' && latest?.kind === 'verify_done' && latest.planHash === plan.plan_hash ? 'verify' : task.workspace_path
+      : resumeVerification ? 'verify' : task.workspace_path
         ? (children.length ? (aggregateChildren(children.map((child) => ({ state: child.state, waitReason: child.wait_reason }))).settled ? 'integrate' : 'await_children') : 'execute')
         : 'prepare_workspace';
     const previous = deps.store.listRuns(task.id).at(-1);

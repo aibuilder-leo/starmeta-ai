@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type DesktopCase, type DesktopCheck, type DesktopProof, type DesktopRound } from '@starmeta-ai/contracts/rd';
 import { DesktopPilot } from '../src/desktop/pilot';
 import { digest, routes, studioFile } from '../src/desktop/recipes';
@@ -36,7 +36,9 @@ function sample(phase: DesktopProof['phase'], sha: string, ids: DesktopCase[], f
     ...(ids.includes('M01') ? { turn: { model, marker: id, requestId: id, request: digest(id), reply: digest(id), session: digest(id) } } : {}) };
 }
 
-async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 'revoke' | 'stop' | 'lost-frame' | 'pass' | 'interrupted') {
+async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 'revoke' | 'stop' | 'lost-frame' | 'pass' | 'interrupted' | 'missing-evidence' | 'changed-workspace') {
+  const lostEvidence = mode === 'missing-evidence' || mode === 'changed-workspace';
+  const interrupted = mode === 'interrupted' || lostEvidence;
   const events: string[] = [];
   let changes = 0;
   let beforeWrite: () => Promise<void> = async () => {};
@@ -71,10 +73,10 @@ async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 
       environment: async () => environment,
       async run({ plan, save, sha, phase }) {
         events.push(phase);
-        if (mode === 'interrupted' && phase === 'verify' && events.filter(item => item === 'verify').length === 1)
+        if (interrupted && phase === 'verify' && events.filter(item => item === 'verify').length === 1)
           throw new Error('offline');
         const failed: DesktopCase[] = phase === 'map' || phase === 'reproduce' ? (mode === 'absent' ? [] : ['D01'])
-          : (mode === 'flaky' && phase === 'confirm') || (mode === 'retry' && changes === 2) || mode === 'pass' || mode === 'interrupted' ? [] : ['D03'];
+          : (mode === 'flaky' && phase === 'confirm') || (mode === 'retry' && changes === 2) || mode === 'pass' || interrupted ? [] : ['D03'];
         return sample(phase, sha, plan.ids, failed, await save(Buffer.from(phase)));
       },
     };
@@ -106,6 +108,8 @@ async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 
     };
     const turn = draft.calibration.turn!;
     expect(() => validateProof(draft, { ...sample('verify', baseSha, ['M01'], [], image), turn }, baseSha, 'verify', ['M01'])).toThrow();
+    // The process can stop after the desktop record is durable but before verify_done.
+    if (lostEvidence) vi.spyOn(cp.store, 'insertEvidence').mockImplementationOnce(() => { throw new Error('interrupted write'); });
     const created = await cp.createSession(request, 'create-test');
     if (mode === 'pass') {
       const duplicate = await cp.createSession(request, 'send-again');
@@ -119,13 +123,17 @@ async function trial(mode: 'retry' | 'exhaust' | 'flaky' | 'absent' | 'stale' | 
         answers: [{ questionId: 'q_studio_path', text: '从筛选后的详情返回' }] }, 'supplement');
       expect(cp.getSession(created.body.task.id).desktop!.runs.map(r => r.status)).toEqual(['not_reproduced', 'not_reproduced']);
     }
-    if (mode === 'interrupted') {
+    if (interrupted) {
       const failed = cp.getSession(created.body.task.id);
       expect(failed.task.state).toBe('failed');
-      expect(failed.evidence?.passed).toBe(false);
+      if (lostEvidence) expect(failed.evidence).toBeFalsy();
+      else expect(failed.evidence?.passed).toBe(false);
       const task = cp.store.mustTask(failed.task.id);
       expect(JSON.parse(task.budget_json).verifyFails).toBe(0);
-      await cp.retry(task.id, { expectedVersion: task.version }, 'retry-desktop');
+      if (mode === 'changed-workspace') {
+        writeFileSync(join(task.workspace_path!, path), 'export default 9;\n');
+        await expect(cp.retry(task.id, { expectedVersion: task.version }, 'retry-desktop')).rejects.toMatchObject({ code: 'conflict' });
+      } else await cp.retry(task.id, { expectedVersion: task.version }, 'retry-desktop');
     }
     const session = cp.getSession(created.body.task.id);
     return { session, changes, events, history: session.desktop!.runs.map(r => r.status) };
@@ -179,8 +187,13 @@ describe('desktop pilot', () => {
     expect(quotaWait(new Response(null, { status: 429, headers: { 'retry-after': '120' } }), 0)).toBeUndefined();
     expect(quotaWait(new Response(null, { status: 401 }), 0)).toBeUndefined();
   });
-  it('recovers an interrupted verifier on the same candidate without charging a correction', async () => {
-    const result = (await trial('interrupted'))!;
+  it('refuses to reverify a changed workspace after an interrupted receipt', async () => {
+    const result = (await trial('changed-workspace'))!;
+    expect(result.history).toEqual(['reproduced', 'blocked']);
+    expect(result.changes).toBe(1);
+  }, 40_000);
+  it.each(['interrupted', 'missing-evidence'] as const)('recovers %s on the same candidate without charging a correction', async mode => {
+    const result = (await trial(mode))!;
     expect(result.history).toEqual(['reproduced', 'blocked', 'pass']);
     expect(result.changes).toBe(1);
     const runs = result.session.desktop!.runs;
