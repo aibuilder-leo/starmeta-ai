@@ -26,6 +26,13 @@ describe('Web 项目走查', () => {
     for (const patch of [{ role: 'button' }, { readOnly: undefined }, { byValue: true }, { liveId: '#other' }])
       expect(WebControl.safeParse({ ...control, ...patch }).success).toBe(false);
   });
+  it('pins a structural list tab to its observed id without accepting locators or inferred state', () => {
+    const tab = { key: 'c2', role: 'tab', name: '概览', listTab: 'overview', blocked: false };
+    expect(WebControl.parse(tab)).toEqual(tab);
+    for (const change of [{ role: 'link' }, { listTab: 'li[data-tab]' }, { listTab: '#home' },
+      { listTab: 'overview" i],button' }, { pressed: true }, { unnamed: true }])
+      expect(WebControl.safeParse({ ...tab, ...change }).success).toBe(false);
+  });
   it('accepts bounded nested HTML entries and observed sections only', () => {
     const site = { entry: 'public/portal/index.html', unbuilt: ['app/index.html'] };
     expect(WebSite.parse(site)).toEqual(site);

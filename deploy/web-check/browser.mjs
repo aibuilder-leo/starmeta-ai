@@ -8,7 +8,7 @@ let plan;
 const origin = 'http://127.0.0.1:5173';
 
 const sensitive = /password|api.?key|secret|access.?token|authorization|bearer\s|private.?key|cookie|密码|令牌|密钥|验证码|凭证|手机号|邮箱|[\w.-]+@[\w.-]+\.\w+/i;
-const risk = /删除|移除|发送|提交|购买|支付|充值|保存|部署|发布|合并|确认|执行|派发|授权|注册|登录|登出|退出|邀请|上传|下载|清[空除]|同步|绑定|重置|注销|启用|停用|审批|通过申请|归档|撤销|新建群组|接入项目|新建项目|创建项目|分享|反馈|保存|重试|更改权限|移出|允许检出|外发|终止|导出|打印|订阅|新建|立即开通|创建|下单|运行任务|更新配置|加入|开启|终止|通知|更改|退出|\b(new|export|print|record|generate|void|create|add to|add new|add user|unsubscribe|subscribe|join|launch|enable|disable|start job|connect|execute|terminate|delete|remove|destroy|clear|submit|send|publish|buy|pay|order|checkout|save|install|deploy|merge|upload|download|login|logout|register|invite|sync|confirm|sign in|sign out|share|archive|reset|approve|purchase)\b/i;
+const risk = /删除|移除|发送|提交|购买|支付|充值|保存|部署|发布|合并|确认|执行|派发|授权|注册|登录|登出|退出|邀请|上传|下载|清[空除]|同步|绑定|重置|注销|启用|停用|审批|通过申请|归档|撤销|新建群组|接入项目|新建项目|创建项目|分享|反馈|保存|重试|更改权限|移出|允许检出|外发|终止|导出|打印|订阅|新建|新增|立即开通|创建|下单|运行任务|更新配置|加入|开启|终止|通知|更改|退出|\b(new|export|print|record|generate|void|create|add\s+\w+|unsubscribe|subscribe|join|launch|enable|disable|start job|connect|execute|terminate|delete|remove|destroy|clear|submit|send|publish|buy|pay|order|checkout|save|install|deploy|merge|upload|download|login|logout|register|invite|sync|confirm|sign in|sign out|share|archive|reset|approve|purchase)\b/i;
 const text = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const safe = s => sensitive.test(s) ? '[隐藏]' : s.slice(0, 240);
 const isUnsafe = el => el.evaluate(node => ({
@@ -16,7 +16,7 @@ const isUnsafe = el => el.evaluate(node => ({
   private: node.tagName === 'INPUT' && /^(password|email|file|tel|hidden)$/i.test(node.type) ||
     !!node.closest('[autocomplete*="password"],[autocomplete="one-time-code"]'),
   other: node.tagName === 'A' && (node.origin !== node.ownerDocument.location.origin || node.hasAttribute('download') || node.target === '_blank'),
-  id: [node.getAttribute('name'), node.getAttribute('data-action'), node.id, node.getAttribute('title'), node.getAttribute('aria-label'),
+  id: [node.getAttribute('name'), node.getAttribute('data-action'), node.getAttribute('data-tab'), node.id, node.getAttribute('title'), node.getAttribute('aria-label'),
     node.tagName === 'A' ? [node.pathname, node.search, node.hash].join(' ') : '',
     node.tagName === 'BUTTON' ? [node.value, node.innerText, node.querySelector('i,svg')?.getAttribute('class')].join(' ') : ''].join(' '),
 }));
@@ -91,6 +91,26 @@ export async function sectionAt(page, section) {
   return text(title) === section.title ? section.title : '目标标题已变化';
 }
 
+// Some sites use plain sibling list items for tabs. Require both the
+// original short key and exact visible label, with no nested controls.
+// The class name (e.g. "active") is never evidence of a selected state.
+const listTabs = ':is(ul,ol):has(> li[data-tab] ~ li[data-tab]) > li[data-tab]' +
+  ':not([role],[contenteditable],[aria-hidden=true],[aria-disabled=true],form *,[inert] *)' +
+  ':not(:has(a,button,input,select,textarea,form,[role],[contenteditable],[data-action])):visible';
+
+async function addListTabs(page, controls) {
+  for (const el of (await page.locator(listTabs).all()).slice(0, 24)) {
+    if (controls.length >= 160) break;
+    const listTab = await el.getAttribute('data-tab');
+    if (!/^[A-Za-z][\w-]{0,39}$/.test(listTab ?? '') || sensitive.test(listTab)) continue;
+    const name = text(await visibleText(el));
+    if (!cleanLine(name)) continue;
+    const tab = { key: 'c' + (controls.length + 1), role: 'tab', name, listTab, blocked: await deniedControl(el, name) };
+    const located = find(page, tab);
+    if (await located.count() === 1 && await located.and(el).count() === 1) controls.push(tab);
+  }
+}
+
 export async function inventory(page) {
   const items = await page.locator('button:visible, a[href]:visible, input:visible, textarea:visible, select:visible, output:visible, [role]:visible, [contenteditable="true"]:visible').all();
   const controls = [];
@@ -142,10 +162,13 @@ export async function inventory(page) {
     controls.push(control);
     if (controls.length >= 160) break;
   }
+  await addListTabs(page, controls);
   await addLiveResults(page, controls);
   return controls;
 }
 function find(page, control) {
+  if (control.listTab) return page.locator(listTabs + '[data-tab=' + JSON.stringify(control.listTab) + ']')
+    .and(page.getByText(control.name, { exact: true }));
   if (control.liveId) return page.locator(liveLeaves).and(page.locator('[id=' + JSON.stringify(control.liveId) + ']'));
   if (control.byValue) return page.getByRole('button').and(page.locator('button[type=button][value=' + JSON.stringify(control.name) + ']'));
   if (control.unnamed) return page.getByRole(control.role, { name: '', exact: true });
@@ -192,7 +215,7 @@ export async function openPreview(browser, entry, dev, base = origin) {
       stats.unstable = false;
       await page.goto(base + entry, { waitUntil: 'domcontentloaded', timeout: 20000 });
       if (!stats.unstable)
-        await page.locator('button:visible, a[href]:visible, textarea:visible, input:visible, select:visible, [role=button]:visible')
+        await page.locator('button:visible, a[href]:visible, textarea:visible, input:visible, select:visible, [role=button]:visible, ' + listTabs)
           .first().waitFor({ timeout: 5200 }).catch(() => {});
       await delay(700);
       if (stats.noAccess || await page.locator('input[type=password]:visible').count()) throw Error('identity');
@@ -240,7 +263,7 @@ async function navigation(page, controls) {
 }
 
 const sameControl = (a, b) => a.role === b.role && a.name === b.name && a.liveId === b.liveId &&
-  a.unnamed === b.unnamed && a.byValue === b.byValue;
+  a.unnamed === b.unnamed && a.byValue === b.byValue && a.listTab === b.listTab;
 
 // Never follow an externally supplied locator or trust an earlier name
 // after navigation. Re-open from the entry for each independent branch.

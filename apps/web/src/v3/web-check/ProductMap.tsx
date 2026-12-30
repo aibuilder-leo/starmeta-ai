@@ -170,7 +170,10 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
       size="md" onClose={() => open(undefined)}>
       <div className="wc wc-confirm">
         {sheet === 'sources' && survey ? <>
-          <p>{map?.discovery.summary ?? '当前仅展示浏览器观察，尚未得到可执行的模型路径。'}</p>
+          {map ? <>
+            <p>本版收录 {map.routes.length} 条可执行路径。模型原始建议可能包含未采纳项。</p>
+            <details><summary>查看模型原始建议</summary><p>{map.discovery.summary}</p></details>
+          </> : <p>当前仅展示浏览器观察，尚未得到可执行的模型路径。</p>}
           <code>{survey.preview} · {survey.site?.entry ?? survey.entryPath} · {recorded}</code>
           <h3>实拍来源</h3><p>未登录的隔离浏览器 · {survey.controls.length} 个控件 · {survey.scenes?.length ?? 0} 次有效导航</p>
           {survey.scenes?.map(s => <p key={s.via}>{[s.via, ...s.aliases ?? []].map(key => survey.controls.find(c => c.key === key)?.name).join(' / ')} → {s.title}

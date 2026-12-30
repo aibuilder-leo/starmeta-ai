@@ -7,7 +7,7 @@ import { desktopFetch, recordStream } from '../desktop/model';
 import { WebBlocked, now, readable, requireWeb, type WebSource } from './source';
 
 const summary = z.string().trim().min(1).max(400).refine(readable);
-const mapping = z.strictObject({ summary, routes: z.array(z.unknown()).min(1).max(12) });
+const mapping = z.strictObject({ summary, routes: z.array(z.unknown()).max(12) });
 const location = z.strictObject({ summary, files: z.array(z.string()).min(1).max(3) });
 const repair = z.strictObject({ summary, changes: z.array(z.strictObject({
   file: z.string(), before: z.string().min(1).max(2800), after: z.string().max(3600),
@@ -68,11 +68,12 @@ export function dshAsk(home: string, model: DshModelConfig, signal: AbortSignal,
   };
 }
 
-const guide = `你是产品地图制作者。结合测试、首屏与到达各页面的真实观察，提炼 1 到 9 条有具体业务结果的用户路径。按相同用户目标组织为 2 到 4 个 area，功能单一可以只给一组。同一功能区用同名，避免“通用操作”“页面一”这样的空名。不要凑数或重复入口。先做真实的状态变化，不能凭想象添加入口。不能只检查旧文字消失；跳转后要检查可确证的新内容或具体状态。可靠路径少时只给可靠的。
+const guide = `你是产品地图制作者。结合测试、首屏与到达各页面的真实观察，提炼 1 到 9 条有具体业务结果的用户路径。按相同用户目标组织为 2 到 4 个 area，功能单一可以只给一组。同一功能区用同名，避免“通用操作”“页面一”这样的空名。不要凑数或重复入口。先做真实的状态变化，不能凭想象添加入口。不能只检查旧文字消失；跳转后要检查可确证的新内容或具体状态。可靠路径少时只给可靠的。没有安全可验路径时返回空 routes 和简要原因。
 scenes 是只读导航后的实际观察，via 为从首页点击的入口。带 after 的控件只有先点击对应入口后才可用，必须从首页开始完整编排。next 是额外的只读试探。优先进入不同功能页，用新出现的真实名称、内容和下一级操作设计多步路径。以用户需求和测试为预期依据，不能把页面现状直接当成正确答案。不要用收起、切换主题、刷新、无关点击或重复填字增加步数。
+若控件含 listTab，它是列表导航，必须依据到达后新出现的稳定标题或内容做 page text 断言，不可猜测选中态。避免用金额、人数、日期和短暂通知作为页面定位依据。
 若控件含 section，它是页内定位链接。优先为每个不同的 section 生成单击导航路径，只使用该控件和一个断言 [同一控件key,"section",原样复制 section.title]。验收要求定位到该链接原有目标且标题真实进入视口，不能只查全文包含。
 如果导航后有筛选、分类、排序，至少构造一条先进入再选择的完整路径，验收明确选择的条件，不能只看原有页面。优先产品核心功能，覆盖有 group 和 pressed 的互斥控件组。对每个 pressed:false 的业务选择至少设计一条有意义的独立路径，点击后用 pressed 检查，可配合填写内容。若同时有下拉选项、互斥按钮组和文本框，务必另加一条多步隔离测试，依次选择第一项、输入文字、点击组内一个未选的业务按钮、切到另一项输入不同文字、切回第一项，断言原文、原业务按钮 pressed 为 true 和原选项。不把外观主题、侧栏折叠当作业务按钮。少用单纯打开，兼顾不同功能。若有独立导航入口也覆盖。若界面有可读结果区，先为不同核心操作各安排一条得到最终结果的路径，再尝试将前一步结果直接用于下一次操作并检查新的结果。避免反复只验证输入。byValue 表示从无文字的按钮读取到的操作标识。计算或转换的结果独立推导，不要自行猜测页面提示或结果格式。readOnly 为只读结果，禁止用作操作对象。若有状态输出，请根据初始值和语义选对可见结果区，按界面原有语言和格式用 content 精确断言，不要把通知、说明当作结果。没有足够路径就减量。
-只输出 {summary,routes:[{area,title,goal,actions,expect}]}。area 为 2 到 10 字的中文功能区。title 用 6 到 18 个字说明用户目标，goal 是可独立检查的用户预期。actions 是 1-10 个三字符串数组 [控件key,操作,参数]，操作限 click（第三项为空字符串）、fill（短合成测试文本）、select（参数必须精确取自 options），只能用 controls 里的 key，禁止受限操作、提交、联络、发消息。不要点击当前已选且不会发生变化的控件。
+只输出 {summary,routes:[{area,title,goal,actions,expect}]}。area 为 2 到 10 字的中文功能区。title 用 6 到 18 个字说明用户目标，goal 必须逐项明确哪些字段或内容应如何变化，并能由 expect 全部核实。例如只检查筛选条件时不能宣称结果行排序正确。actions 是 1-10 个三字符串数组 [控件key,操作,参数]，操作限 click（第三项为空字符串）、fill（短合成测试文本）、select（参数必须精确取自 options），只能用 controls 里的 key，禁止受限操作、提交、联络、发消息。不要点击当前已选且不会发生变化的控件。
 expect 为最终状态的 1-6 项检查，每项也为三字符串数组，例如 ["c3","value","示例"]，["c4","pressed","true"]，["c2","selected","选项可见名"]，["page","text","新出现的确切短语"]。类型限 content(仅 status 控件的可见结果原文)，value(输入框的值，包括只读结果框)，checked(勾选)，selected(下拉)，pressed(有按下状态的按钮或页签)，visible(可见性变化)，text/absent(页面包含/不含，第一项必须是page)。布尔量用"true"或"false"。不要断言本来就可见的静态标题。`;
 
 export function allowedPath(path: WebPath, controls: WebControl[]) {
@@ -142,7 +143,8 @@ export async function develop(ask: Ask, repo: WebSource, sha: string, reference:
 
 export function judge(ask: Ask, paths: WebRoute[], walks: WebWalk[]) {
   return ask('judge', '你是独立验收人。仅依据提供的验收意图、浏览器实测操作和最终断言判断。全部符合预期才能通过。有任何实际不符合预期必须拒绝，证据不足则 unclear。输出 {summary,verdict}，verdict 只能是 pass、fail 或 unclear。', {
-    evidence: walks.map(w => ({ goal: paths.find(r => r.id === w.route)?.goal, variant: w.variant, denied: w.denied,
+    evidence: walks.map(w => ({ title: paths.find(r => r.id === w.route)?.title, goal: paths.find(r => r.id === w.route)?.goal,
+      variant: w.variant, denied: w.denied,
       actions: w.frames.map(f => f.action), observations: w.frames.at(-1)?.observations })),
   }, judgement);
 }

@@ -14,10 +14,12 @@ export const WebSite = z.strictObject({ entry: WebIndex, unbuilt: z.array(WebInd
 export type WebSite = z.infer<typeof WebSite>;
 export const WebControl = z.strictObject({
   after: key.optional(),
+  listTab: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(),
   section: z.strictObject({ id: z.string().regex(/^[a-zA-Z][\w-]{0,63}$/), title: label }).optional(),
   key, role: z.enum(['button', 'link', 'tab', 'textbox', 'combobox', 'checkbox', 'radio', 'switch', 'spinbutton', 'searchbox', 'status']),
   name: label, unnamed: z.literal(true).optional(), byValue: z.literal(true).optional(), liveId: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(), readOnly: z.literal(true).optional(), group: label.optional(), pressed: z.boolean().optional(), selected: label.optional(), options: z.array(label).max(32).optional(), blocked: z.boolean(),
 }).refine(c => !c.section || c.role === 'link' && !c.blocked && !c.unnamed, '只有可用链接才能绑定页面段落')
+  .refine(c => !c.listTab || c.role === 'tab' && !c.unnamed && c.pressed === undefined, '列表导航只能绑定具名页签，选中状态不可推断')
   .refine(c => !c.byValue || (c.role === 'button' && !c.unnamed && /^\p{L}[\p{L}_-]{0,19}$|^[\p{Sm}*/%.-]$/u.test(c.name)), '仅限短按钮标识')
   .refine(c => !c.liveId || (c.role === 'status' && c.readOnly && !c.unnamed), '动态内容仅用于读取结果');
 export type WebControl = z.infer<typeof WebControl>;

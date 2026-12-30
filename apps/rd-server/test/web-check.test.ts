@@ -96,6 +96,8 @@ describe('Web 项目走查边界', () => {
     const ask: Ask = async (_r, _p, _d, schema) => schema.parse({ summary: 'unit', routes: [
       { ...program, actions: [['c2', 'click', '']] }, { ...program, expect: [['page', 'text', '已可见']] }, program, program] });
     expect(await mapPaths(ask, controls, '已可见', '')).toEqual([route]);
+    const empty: Ask = async (_r, _p, _d, schema) => schema.parse({ summary: '没有只读路径', routes: [] });
+    await expect(mapPaths(empty, controls, '', '')).rejects.toThrow('当前页面没有能安全验证的模型路径');
     expect(variation({ ...route, expect: [['c3', 'content', '5']] }, 'nonce')).toBeUndefined();
   });
 

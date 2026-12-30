@@ -152,6 +152,39 @@ test('直接打开和刷新保留走查项目，基线故障可重查且不会�
   expect(requests.every(item => item === 'GET /rd-api/api/projects/west/web-check')).toBe(true);
 });
 
+test('列表式页签以原标识和可见名称绑定，拒绝热替换、表单及写操作', async ({ browser }) => {
+  const { createServer } = await import('node:http');
+  const { openPreview, inventory, explore } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  let replaced = false;
+  const server = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end(`<ul><li data-tab="inbox" class="active">收件箱</li>
+      <li data-tab="schedule" onclick="document.querySelector('h1').textContent='本周日程'"><i></i> ${replaced ? '通讯录' : '日程'}</li>
+      <li data-tab="delete">清理</li><li data-tab="../a">路径</li>
+      <li data-tab="submit"><button>提交</button></li></ul>
+      <ul><li data-tab="single">单项</li></ul>
+      <form><ol><li data-tab="a">A</li><li data-tab="b">B</li></ol></form>
+      <h1>收件箱</h1><button>Add meeting</button>`);
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw Error('missing port');
+    const base = 'http://127.0.0.1:' + addr.port;
+    const opened = await openPreview(browser, '/', false, base);
+    const visible: WebControl[] = await inventory(opened.page).finally(() => opened.context.close());
+    const tabs = visible.filter(c => c.listTab);
+    expect(tabs.map(t => t.name)).toEqual(['收件箱', '日程', '清理']);
+    expect(tabs[0]!.pressed).toBeUndefined();
+    expect(tabs[2]!.blocked).toBe(true);
+    expect(visible.find(c => c.name === 'Add meeting')?.blocked).toBe(true);
+    const scenes = await explore(browser, '/', false, visible, tabs.slice(1), base);
+    expect(scenes).toMatchObject([{ via: tabs[1]!.key, title: '本周日程', labels: ['本周日程'] }]);
+    replaced = true;
+    expect(await explore(browser, '/', false, visible, [tabs[1]], base)).toEqual([]);
+  } finally { server.closeAllConnections(); server.close(); }
+});
+
 test('探索相同目的地只保留一份页面，深入筛选并拦下写入', async ({ browser }) => {
   const { createServer } = await import('node:http');
   const { openPreview, inventory, explore } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
