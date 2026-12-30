@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { MeetingNote, TaskCard } from '@starmeta-ai/contracts/rd';
 import { openServer } from '../src/boot';
 import { acknowledgeCloud, removeTestDir, tempServer } from './helpers';
@@ -29,6 +29,70 @@ async function open() {
   const start = (card: TaskCard) => post(`/api/chats/${card.chatId}/task-card/${card.id}/start`, { expectedVersion: card.version, requestId: randomUUID() });
   return { server, post, notes, meet, draft, start };
 }
+
+it('accepts one slow meeting once, serves progress without a transcript and replays the saved note', async () => {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  let budget: number | undefined;
+  const server = tempServer({ chatRuntime: { async run({ emit, readTimeoutMs }) {
+    calls++;
+    budget = readTimeoutMs;
+    await hold;
+    emit(JSON.stringify({ decisions: ['保留历史账单'], discussion: [], candidates: [{text:'支持重新下载账单',owner:'小吴'}],
+      todos: [{text:'核算费用',owner:'不存在',due:'不是日期'}] }));
+  } } });
+  cleanup.push(async () => { release(); await server.release(); removeTestDir(server.dir); });
+  await server.ready;
+  const body = { projectId: 'prj_demo', title: '账单', text: '小吴负责支持重新下载账单', requestId: randomUUID() };
+  const submit = (text = body.text) => server.app.inject({ method: 'POST', url: '/api/meetings', headers: { ...headers, prefer: 'respond-async', 'idempotency-key': body.requestId }, payload: { ...body, text } });
+  const progress = () => server.app.inject({ url: '/api/meetings/status?projectId=prj_demo&requestId=' + body.requestId, headers });
+  const pending = { state: 'pending', requestId: body.requestId };
+  const first = await submit();
+  expect(first.statusCode, first.body).toBe(202);
+  expect(first.json()).toEqual(pending);
+  expect((await progress()).json()).toEqual(pending);
+  expect((await submit()).statusCode).toBe(202);
+  expect((await submit('不同的会议')).statusCode).toBe(409);
+  release();
+  await vi.waitFor(async () => expect((await progress()).statusCode).toBe(200));
+  const note = (await progress()).json() as MeetingNote;
+  expect(note.summary.candidates).toEqual(['支持重新下载账单']);
+  expect(note.actions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'development', owner: '小吴' }),
+    expect.objectContaining({ kind: 'todo', owner: null, due: null }),
+  ]));
+  expect((await submit()).json()).toEqual(note);
+  expect((await submit('换内容')).statusCode).toBe(409);
+  expect(calls).toBe(1);
+  // A long transcript can take longer than the ordinary three-minute chat budget.
+  expect(budget).toBeGreaterThan(180_000);
+});
+
+it('does not save a revoked meeting, and accepts a retry after a failed run', async () => {
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  const server = tempServer({ chatRuntime: { async run({ emit }) {
+    calls++;
+    await hold;
+    emit(JSON.stringify({ decisions: ['保留历史账单'], discussion: [], candidates: [], todos: [] }));
+  } } });
+  cleanup.push(async () => { release(); await server.release(); removeTestDir(server.dir); });
+  await server.ready;
+  const payload = { projectId: 'prj_demo', title: '账单', text: '保留历史账单', requestId: randomUUID() };
+  const submit = () => server.app.inject({ method: 'POST', url: '/api/meetings', headers: { ...headers, prefer: 'respond-async', 'idempotency-key': payload.requestId }, payload });
+  const poll = () => server.app.inject({ url: '/api/meetings/status?projectId=prj_demo&requestId=' + payload.requestId, headers });
+  expect((await submit()).statusCode).toBe(202);
+  server.cp.store.setSetting('kill_switch', true);
+  release();
+  await vi.waitFor(async () => expect((await poll()).statusCode).not.toBe(202));
+  expect(server.cp.store.database.get('SELECT id FROM meeting_notes')).toBeUndefined();
+  server.cp.store.setSetting('kill_switch', false);
+  expect((await submit()).statusCode).toBe(202);
+  await vi.waitFor(async () => expect((await poll()).statusCode).toBe(200));
+  expect(calls).toBe(2);
+});
 
 it('extracts one tracked item per task with only stated owners and dates, and closes items by hand', async () => {
   const { post, notes, meet } = await open();
@@ -126,6 +190,10 @@ it('keeps minutes private even when colleagues have project access', async () =>
   const note = (await alice.write('POST', '/meetings', { title: '例会', text: '需要修复缺陷', requestId: 'm', projectId }, 'm')).json() as MeetingNote;
   const path = '/meetings/actions/' + note.actions![0]!.id, patch = { expectedVersion: 1, state: 'done' };
   expect((await bob.read('/meetings?projectId=' + projectId)).json()).toMatchObject({ canEdit: false, notes: [], assigned: [] });
+  const status = '/meetings/status?projectId=' + projectId + '&requestId=m';
+  expect((await alice.read(status)).json()).toEqual(note);
+  expect((await bob.read(status)).statusCode).toBe(404);
+  expect((await mallory.read(status)).statusCode).toBe(404);
   const share={projectId,noteId:note.id,version:1,userId:bob.userId};
   expect((await bob.read('/meetings/review?projectId='+projectId+'&noteId='+note.id)).statusCode).toBe(404);
   const sent=await alice.write('POST','/meetings/review',{...share,op:'share',excerpt:'下次核对 person@example.org'},'share');

@@ -380,6 +380,9 @@ describe('platform-generated MR description (v2-lite §7 / §9.2)', () => {
 
   it('includes session, plan, base/commit SHA, range check, command results and unverified items', () => {
     const description = publishDescription(evidence);
+    expect(description.split('\n')[0]).toMatch(/平台检查通过.*1 项.*人工核对/);
+    expect(description.indexOf('需要人工核对的验收项')).toBeLessThan(description.indexOf('node test/check.mjs'));
+    expect(description.indexOf('node test/check.mjs')).toBeLessThan(description.indexOf(evidence.planHash));
     expect(description).toContain('会话：T-1001');
     expect(description).toContain(`计划：${evidence.planHash}`);
     expect(description).toContain(`基线：${evidence.baseSha}`);
@@ -389,6 +392,17 @@ describe('platform-generated MR description (v2-lite §7 / §9.2)', () => {
     expect(description).toContain('- 检查 2：node test/other.mjs → unknown（exit n/a）');
     expect(description).toContain('未验证：需要人工核对的验收项');
     expect(description).toContain('证据：evd_synthetic_1');
+  });
+
+  it('does not present simulated results as completed checks or bury omitted manual work', () => {
+    const checks = Array.from({length:14}, (_, i) => ({ text:'检查事项 ' + i, result: 'unverified' }));
+    const text = publishDescription({ ...evidence, checksJson: JSON.stringify(checks),
+      testsJson: JSON.stringify([{cmd:'npm test', status:'pass', exitCode:0, simulated:true}]) });
+    expect(text.split('\n')[0]).toMatch(/模拟.*14 项/);
+    expect(text).not.toContain('平台检查通过');
+    expect(text).toContain('其余待核对项');
+    expect(text).toContain('检查事项 0');
+    expect(text).toContain(evidence.evidenceId);
   });
 
   it('never includes evidence log text, model-like free text or control characters', () => {

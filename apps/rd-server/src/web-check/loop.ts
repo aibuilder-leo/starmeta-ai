@@ -35,29 +35,29 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
     const pass = await probe(phase, sha, routes);
     requireWeb(!sandboxes.has(pass.sandbox) && pass.sha === sha && pass.phase === phase &&
       pass.walks.length === routes.length && routes.every((r, i) => pass.walks[i]?.route === r.id && pass.walks[i]?.variant === r.variant),
-    '独立环境、版本或走查范围未确认');
+    '请核对浏览器环境、提交版本和选中的操作，确认一致后再试。');
     sandboxes.add(pass.sandbox);
     return pass;
   };
   const paths = run.scope.map(id => ({ ...map.routes.find(p => p.id === id)!, variant: false }));
   const finish = (status: WebRun['status'], message: string) => { run.status = status; announce(message); };
-  announce('在固定提交上走查已确认的路径');
+  announce('正在用选定的版本逐项操作。');
   const baseline = await verifyFresh('walk', run.sha, paths);
-  requireWeb(!blocked(baseline), blocked(baseline)?.note || '入口受阻，未判定产品缺陷');
+  requireWeb(!blocked(baseline), blocked(baseline)?.note || '没能打开页面，还不能判断产品是否有问题。');
   if (!failures(baseline).length) {
-    announce('独立会话正在核对实测结果');
+    announce('正在单独核对浏览器里的操作结果。');
     const result = await judge(ask, paths, baseline.walks);
-    requireWeb(reviewDecision(baseline, result.verdict) === 'accepted', '实测与独立判断不一致，等待复核');
-    return finish('passed', '当前提交的所选路径已通过，未生成修改');
+    requireWeb(reviewDecision(baseline, result.verdict) === 'accepted', '验收结论和浏览器里的结果不一致，请核对操作记录。');
+    return finish('passed', '选中的操作都符合预期，没有改代码。');
   }
-  announce('发现反例，正在全新沙箱中复现');
+  announce('有操作没达到预期，正在换一个干净的环境再试一次。');
   const replay = await verifyFresh('replay', run.sha, paths);
   requireWeb(!blocked(replay) &&
     JSON.stringify(failures(baseline).map(counterexample)) === JSON.stringify(failures(replay).map(counterexample)),
-  '两次独立观察不一致，已保留现场，不自动改代码');
+  '两次操作的结果不一样。已保留记录，没有改代码。');
   const evidence = await judge(ask, paths, replay.walks);
-  requireWeb(evidence.verdict === 'fail', '独立验收未确认缺陷，等待复核');
-  if (!run.repair) return finish('reproduced', '同一反例已复现两次，按授权仅走查');
+  requireWeb(evidence.verdict === 'fail', '还不能确定是产品问题，请核对两次操作的记录。');
+  if (!run.repair) return finish('reproduced', '两次都遇到了同一个问题。本次只检查，没有改代码。');
   let issue = failures(replay)[0]!;
   const previous: string[] = [];
   const salt = randomUUID().slice(0, 6);
@@ -65,26 +65,26 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
   const checks = [...paths, ...variants];
   let from = run.sha;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    announce(attempt === 1 ? '研发模型正在定位并修复首个反例' : '独立验收拒绝，自动返工 ' + (attempt - 1) + '/2');
+    announce(attempt === 1 ? '正在查找并修复第一个没通过的问题。' : '上次修改没通过验收，正在第 ' + (attempt - 1) + ' 次返工。');
     const route = checks.find(r => r.id === issue.route && r.variant === issue.variant)!;
     const patch = await develop(ask, repo, from, map.sha, map.controls, route, issue, previous);
     const candidate: WebRun['candidates'][number] = { sha: patch.sha, from, files: patch.files, patch: save(patch.diff),
       at: now(), attempt, status: 'checking' };
     run.candidates.push(candidate);
-    announce('候选 ' + attempt + ' 已生成，使用全新浏览器核对原例、变体和相邻路径');
+    announce('第 ' + attempt + ' 版已改好。正在用新浏览器重试原来的操作，顺带检查相关功能。');
     const verify = await verifyFresh('verify', patch.sha, checks);
     if (blocked(verify)) {
       candidate.status = 'blocked';
-      return finish('blocked', blocked(verify)?.note || '候选环境受阻，不作缺陷判断');
+      return finish('blocked', blocked(verify)?.note || '没能在新环境中完成操作，还不能判断是否修好。');
     }
-    announce('独立验收模型核对浏览器实测，不读取研发过程');
+    announce('正在单独验收。只看浏览器里的结果，不参考开发过程。');
     const result = await judge(ask, paths, verify.walks);
     candidate.status = reviewDecision(verify, result.verdict);
-    if (candidate.status === 'accepted') return finish('review', '候选已通过独立验收，等待负责人审查。尚未发布');
-    if (candidate.status === 'blocked') return finish('blocked', '验收意见与实测结果不一致，请人工复核');
+    if (candidate.status === 'accepted') return finish('review', '本版已通过独立验收，请负责人审查改动。代码尚未发布。');
+    if (candidate.status === 'blocked') return finish('blocked', '验收结论和浏览器里的结果不一致，请核对操作记录。');
     previous.push(...patch.files);
     issue = failures(verify)[0]!;
     from = patch.sha;
   }
-  finish('failed', '三轮候选均未通过，已停止自动返工并保留证据');
+  finish('failed', '三版修改都没通过验收。已停止返工，请查看失败的操作记录。');
 }

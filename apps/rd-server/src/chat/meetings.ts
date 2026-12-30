@@ -3,7 +3,7 @@ import type { PersonalAgent } from '../personal/agent';
 import { MeetingTrash, MeetingEdit, MeetingWatch } from '@starmeta-ai/contracts/rd';
 import { researchEndpoints } from './research';
 import type { FastifyInstance } from 'fastify';
-import { ErrorCodes, MeetingActionPatch, MeetingInput, MeetingListQuery, RdError } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, MeetingActionPatch, MeetingListQuery, type MeetingPending, MeetingStatusQuery, MeetingInput, RdError, requestHash } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import type { Store } from '../store';
 import type { P1Http } from '../p1/http';
@@ -98,17 +98,52 @@ export function registerMeetings(app: FastifyInstance, store: Store, rounds: Rea
     const item=await personal.watchMeeting(viewer,form,notes);
     return {id:item.id};
   });
-  app.post('/api/meetings', async (req, reply) => {
+  // There is one writer. Only active work lives here; the saved note is the completion record.
+  const running = new Map<string, { hash: string; projectId: string; work: ReturnType<MeetingNotes['create']> }>();
+  const jobKey = (user: string, request: string) => requestHash([user, request]);
+  const pending = (requestId: string): MeetingPending => ({ state: 'pending', requestId });
+  app.get('/api/meetings/status', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
     const who = memberContext(req, store, p1);
-    const input = MeetingInput.parse(req.body);
+    const query = MeetingStatusQuery.safeParse(req.query).data;
+    if (!query) throw new RdError(ErrorCodes.validation, '请指定项目和要查的整理记录。');
+    const { projectId, requestId } = query;
+    if (!who.active() || !who.canRead(projectId)) throw new RdError(ErrorCodes.not_found, '纪要不可见');
+    if (running.get(jobKey(who.userId, requestId))?.projectId === projectId)
+      return reply.code(202).send(pending(requestId));
+    const note = notes.byRequest(who.userId, requestId);
+    if (!note || note.projectId !== projectId) throw new RdError(ErrorCodes.not_found, '没找到整理结果。请检查项目权限，或用原文重新整理。');
+    return note;
+  });
+  app.post('/api/meetings', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const who = memberContext(req, store, p1);
+    const input = MeetingInput.safeParse(req.body).data;
+    if (!input) throw new RdError(ErrorCodes.validation, '请检查会议主题和原文，原文最多 32000 字。');
     const active = () => {
       if (!who.active() || !who.canRead(input.projectId)) return false;
       try { p1?.cardDispatcher(req, input.projectId); return true; } catch { return false; }
     };
     if (!who.active() || !who.canRead(input.projectId)) throw new RdError(ErrorCodes.not_found, '项目不存在');
     p1?.cardDispatcher(req, input.projectId);
-    const { note, created } = await notes.create({ ...input, userId: who.userId }, active, () => notesLimit.take(who.userId));
-    return reply.code(created ? 201 : 200).send(note);
+    const { projectId, requestId } = input;
+    const key = jobKey(who.userId, requestId), hash = requestHash(input);
+    const job = running.get(key);
+    if (job && job.hash !== hash) throw new RdError(ErrorCodes.idempotency_conflict, '这份纪要还在整理，不能替换原文。');
+    const saved = notes.byRequest(who.userId, requestId, hash);
+    if (saved) return saved;
+    if (store.getSetting('kill_switch')) throw new RdError(ErrorCodes.forbidden, '服务已暂停，请恢复后再整理。');
+    if (!job) notesLimit.take(who.userId);
+    const work = job?.work ?? notes.create({ ...input, userId: who.userId }, active);
+    if (!job) {
+      running.set(key, { hash, projectId, work });
+      const clear = () => running.delete(key);
+      void work.then(clear, clear);
+    }
+    if (req.headers.prefer === 'respond-async') return reply.code(202).send(pending(requestId));
+    const { note, created } = await work;
+    if (!active()) throw new RdError(ErrorCodes.forbidden, '项目访问权限已变更');
+    return reply.code(created && !job ? 201 : 200).send(note);
   });
   app.post('/api/meetings/actions/:id', async req => {
     const { id } = z.object({ id: z.string().min(1) }).parse(req.params);

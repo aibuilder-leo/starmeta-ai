@@ -214,7 +214,10 @@ describe('V6 评审工作项（AC-V3-08）', () => {
       expect(postCalls[0]!.keys).toHaveLength(2);
       expect(postCalls[0]!.keys!.every((key) => /^[0-9a-f]{64}$/.test(key))).toBe(true);
       expect(opened.cp.store.v3.mrComments(taskId, 1)).toHaveLength(2);
-      expect(opened.cp.store.eventsAfter(taskId, 0).some((event) => event.type === 'review.published')).toBe(true);
+      const published = opened.cp.store.eventsAfter(taskId, 0).find(event => event.type === 'review.published');
+      const receipt = JSON.parse(published!.payload_json);
+      expect(receipt).toMatchObject({ comments: 2, summary: expect.stringContaining('模拟') });
+      expect(receipt).not.toHaveProperty('evidenceId');
       // 没有“通过评审”“合并”“改源分支”的能力或调用。
       expect(codeHost.calls.every((call) => ['mergeRequest', 'mergeRequestDiff', 'recentChanges', 'issue', 'postReview', 'listOwnNotes'].includes(call.method))).toBe(true);
       expect(codeHost.mergeRequestState('prj_demo', MR_IID)).toBe('opened');

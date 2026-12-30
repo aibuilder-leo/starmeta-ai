@@ -5,7 +5,7 @@ import { Markdown, TaskText, markdownText } from '../Markdown';
 import { AcceptDelivery } from '../work/ManualAcceptance';
 import { parsePatch } from '../work/diff';
 import { AnalysisDetails, incidentMetaOf } from './AnalysisDetails';
-import { currentReport, deliveryProof, manualStatus, testSummary, versionOf } from './evidence';
+import { currentReport, deliveryFocus, deliveryProof, manualStatus, testSummary, versionOf } from './evidence';
 import './delivery-detail.css';
 
 export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAccept?: ((confirmation?: ManualConfirmation) => void) | undefined }) {
@@ -18,8 +18,8 @@ export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAc
   if (report) return <div className="report-detail">
     {'conclusion' in report ? <AnalysisDetails report={report} incident={incidentMetaOf(session)} /> : <>
       <h3>评审结论</h3><Markdown text={report.summary} className="shell-answer"/>
-      {report.findings.map(item=><section key={item.id}><h3>{item.severity} · {markdownText(item.title)}</h3><TaskText text={item.description} /></section>)}
-      {!!report.limitations.length && <><h3>评审限制</h3><TaskText text={report.limitations.join('、')} /></>}
+      {report.findings.map(item=><section key={item.id}><h3>{item.level === 'blocking' ? '需要先改 · ' : item.level === 'suggestion' ? '建议 · ' : ''}{markdownText(item.title)} · {item.severity}</h3><TaskText text={item.description} /></section>)}
+      {!!report.limitations.length && <><h3>评审限制</h3><ul>{report.limitations.map((limit,i) => <li key={i}><TaskText text={limit}/></li>)}</ul></>}
     </>}
     {accept}
   </div>;
@@ -27,6 +27,7 @@ export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAc
   const diff = artifacts.patch.status === 'available' ? artifacts.patch : undefined;
   const patch = diff ? parsePatch(diff.text, {dropPartialLastLine:diff.truncated}) : [];
   const proof = deliveryProof(session);
+  const focus = deliveryFocus(session);
   const tests = proof?.tests ?? [];
   const summary = testSummary(tests);
   const add = artifacts.files.reduce((n, file) => n + (file.additions ?? 0), 0);
@@ -39,6 +40,7 @@ export function DeliveryDetail({ session, onAccept }: { session: V3Session; onAc
     section.scrollIntoView({block:'start'});
   };
   return <>
+    {focus && <div className="tip">{markdownText(focus)}</div>}
     <div className="pr-sum">
       {tests.length > 0 && <span className={'chip ' + (summary.ok ? 'ok' : 'warn')}>{summary.text}</span>}
       <span className="muted">{artifacts.files.length} 个文件 +{add} −{del}</span>

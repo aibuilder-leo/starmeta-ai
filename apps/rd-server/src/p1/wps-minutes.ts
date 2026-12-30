@@ -374,17 +374,24 @@ export class WpsMinutes {
     const { decisions } = note.summary, actions = note.actions ?? [];
     const shownDecisions = decisions.slice(0, 2), shownActions = actions.slice(0, 3);
     const link = this.options.publicOrigin ? `\n${this.options.publicOrigin.replace(/\/$/u, '')}/#/v3/meetings/${encodeURIComponent(note.projectId)}?shell=3&noteId=${note.id}` : '';
+    // A web grant needs a receipt, not a second copy of the private summary.
+    const partial = truncated ? '转写不完整，只整理了其中一部分。' : '';
+    const notIndexed = includeInKnowledge && !note.knowledgeIndexed ? '暂时搜不到这份纪要，请检查收录设置。' : '';
+    if (grant) {
+      const saved = includeInKnowledge && note.knowledgeIndexed ? '已收录到个人纪要，只有你能搜到。' : '纪要已保存，仅你可见。';
+      return { saved: true, privateText: saved + partial + notIndexed + link };
+    }
     const list = shownActions.map(action => '· ' + (action.owner ? oneline(action.owner) + ' ' : '') +
       oneline(action.text) + (action.due ? ' · ' + action.due : ''));
     const saved = includeInKnowledge && note.knowledgeIndexed ? '已收录到个人纪要，只有你能搜到。' : '的个人纪要已保存。';
-    return { ...(grant ? { saved: true } : {}), privateText: [
+    return { privateText: [
       `「${oneline(note.title)}」${saved}`,
       ...(truncated ? [`转写超过 8 段或 ${WPS_MINUTES_CHARS} 字，仅整理了部分内容。`] : []),
       decisions.length ? `定了 ${decisions.length} 件事` : '没有看到明确的决定。',
       ...shownDecisions.map(text => '· ' + oneline(text)),
       actions.length ? `接下来有 ${actions.length} 项待办` : '没有找到待办。', ...list,
       ...(shownDecisions.length < decisions.length || shownActions.length < actions.length ? ['其余内容请打开纪要查看。'] : []),
-      ...(includeInKnowledge && !note.knowledgeIndexed ? ['暂时还搜不到，请检查纪要内容和收录设置。'] : []),
+      ...(notIndexed ? [notIndexed] : []),
     ].join('\n') + link };
   }
 }

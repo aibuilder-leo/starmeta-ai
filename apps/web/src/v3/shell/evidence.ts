@@ -74,6 +74,14 @@ export function currentReport(v:V3Session) {
   return versionOf(v)?.report ?? (v.task.deliveryVersion===1 || proofOf(v) ? v.report : null);
 }
 
+// A report alone, a simulated review or an unversioned old event cannot establish publication.
+export function reviewPublication(v: V3Session, version = v.task.deliveryVersion) {
+  if (v.mr?.simulated) return;
+  const report = version === v.task.deliveryVersion ? currentReport(v) : v.deliveries.find(d => d.version === version)?.report;
+  if (!report || !('findings' in report) || !report.findings.length) return;
+  return v.timeline.findLast(event => event.type === 'review.published' && event.deliveryVersion === version);
+}
+
 /** Preserve the original request below the summary, including the context added by task cards. */
 export function replayTitle(task: Pick<V3Session['task'], 'title' | 'goal'>, stage?: string) {
   const first = task.goal?.trim().split(/\r?\n/u, 1)[0]?.trim() || task.title;
@@ -151,4 +159,29 @@ export function deliveryProof(session: V3Session) {
   if (proof?.baseSha && session.task.baseSha && proof.baseSha !== session.task.baseSha) return null;
   if (delivery && proof && versionFacts({ ...delivery, evidence: proof }).mismatch) return null;
   return proof;
+}
+
+export function unreadSummary(ids: string[]) {
+  if (!ids.length) return '';
+  const names = ids.flatMap(id => id === 'monitor' ? ['监控'] : id === 'log' ? ['日志'] : id === 'pipeline' ? ['流水线'] : []);
+  const others = ids.length - names.length;
+  if (others) names.push(others + ' 个系统');
+  return '未读取' + names.join('、');
+}
+
+/** Show the open question before counts. Never carry feedback across delivery versions. */
+export function deliveryFocus(v: V3Session) {
+  const delivery = versionOf(v);
+  const proof = deliveryProof(v);
+  if (!delivery || !proof || delivery.status !== 'submitted' || delivery.report || proof.tests?.some(t => t.simulated)) return;
+  const checks = proof.checks ?? [];
+  const failed = checks.find(check => check.result === 'fail');
+  if (failed) return '这项没通过：' + excerpt(failed.text, 100);
+  if (!proof.passed) return '这版没通过验证，请先看验证记录。';
+  const review = reviewOf(delivery);
+  if (review?.needsAttention) return review.reviewerName + ' 提醒你核对：' + excerpt(review.summary, 100);
+  const manual = checks.filter(check => check.result === 'unverified');
+  if (!manual.length || manualStatus(delivery, proof) === '已人工核对') return;
+  const label = manual.length === 1 ? '还需人工核对' : '还有 ' + manual.length + ' 项要人工核对，先看这一项';
+  return label + '：' + excerpt(manual[0]!.text, 100);
 }

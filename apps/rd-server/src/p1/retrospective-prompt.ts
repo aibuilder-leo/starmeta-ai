@@ -1,11 +1,11 @@
 import { fieldStyle } from '../plain-language';
 /** 复盘提示词的版本号；写进任务事件，便于以后按版本对比。 */
-export const RETROSPECTIVE_PROMPT_VERSION = '4';
+export const RETROSPECTIVE_PROMPT_VERSION = '5';
 
 /** 复盘回合的系统提示：覆盖默认的“研发对话助手”人设，只要求输出 JSON。 */
 export const RETROSPECTIVE_SYSTEM_PROMPT = '你是星伴平台的任务复盘助手。你只根据平台提供的冻结数据归纳可复用经验，'
   + '不执行命令、不修改代码、不提出权限或流程变更。你的回复只能是一个 JSON 对象，不要输出任何其他文字。\n'
-  + fieldStyle + '经验要让下一位同事照着能做。写明什么情况下做哪一步、怎样知道做对了。';
+  + fieldStyle + '每条经验写给下次接手的人。说清遇到什么情况、先做什么、看到什么结果才算做对。写出能避免的具体问题，不要写“加强检查”等口号。失败时分清看到的现象和推测的原因。';
 
 export interface RetrospectiveInput {
   goal: string;

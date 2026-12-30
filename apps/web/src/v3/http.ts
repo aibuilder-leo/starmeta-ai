@@ -8,9 +8,10 @@ export class RdApiError extends Error {
   }
 }
 
-export async function rd<T>(path: string, init?: { method?: string; body?: unknown; idempotencyKey?: string; signal?: AbortSignal }): Promise<T> {
+export async function rd<T>(path: string, init?: { method?: string; body?: unknown; idempotencyKey?: string; signal?: AbortSignal; respondAsync?: boolean }): Promise<T> {
   const headers: Record<string, string> = {};
   if (init?.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (init?.respondAsync) headers.Prefer = 'respond-async';
   if (init?.idempotencyKey) headers['Idempotency-Key'] = init.idempotencyKey;
   const response = await rdFetch(path, {
     method: init?.method ?? 'GET',
@@ -40,6 +41,12 @@ export async function post<T>(path: string, body?: Record<string, unknown>, with
 }
 
 export async function writeRequest<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', body?: Record<string, unknown>, withRequestId = false): Promise<T> {
+  return withRequestKey(path, method, body, key =>
+    rd<T>(path, { method, body: withRequestId ? { ...body, requestId: key } : body, idempotencyKey: key }));
+}
+
+/** Release the key only once the actual result arrives, including a background submission. */
+export async function withRequestKey<T>(path: string, method: 'POST' | 'PUT' | 'DELETE', body: Record<string, unknown> | undefined, finish: (key: string) => Promise<T>) {
   const bytes = new TextEncoder().encode(JSON.stringify(method === 'POST' ? [path, body ?? null] : [method, path, body ?? null]));
   const digest = crypto.subtle ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)) : sha256(bytes);
   const slot = `rd-request:${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
@@ -48,7 +55,7 @@ export async function writeRequest<T>(path: string, method: 'POST' | 'PUT' | 'DE
   key ??= browserRequestId();
   pendingKeys.set(slot, key);
   try { sessionStorage.setItem(slot, key); } catch { /* Keep the same request key for in-session retries. */ }
-  const result = await rd<T>(path, { method, body: withRequestId ? { ...body, requestId: key } : body, idempotencyKey: key });
+  const result = await finish(key);
   pendingKeys.delete(slot);
   try { sessionStorage.removeItem(slot); } catch { /* A completed request does not depend on storage cleanup. */ }
   return result;

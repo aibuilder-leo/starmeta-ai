@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { incidentChanges, incidentPostmortem, type AnalysisEvidenceRef, type AnalysisReport, type IncidentMeta } from '@starmeta-ai/contracts/rd/browser';
 import type { V3Session } from '../types';
 import { Markdown, TaskText } from '../Markdown';
+import { unreadSummary } from './evidence';
 import './analysis-details.css';
 
 const confidence = { high: '高', medium: '中', low: '低' };
@@ -37,17 +38,17 @@ function Postmortem({ report, incident }: { report: AnalysisReport; incident: In
 }
 
 export function AnalysisDetails({ report, incident, children }: { report: AnalysisReport; incident?: IncidentMeta | undefined; children?: ReactNode }) {
-  const unread = report.unreadSystems?.map(name => name === 'monitor' ? '监控' : name === 'log' ? '日志' : name);
+  const unread = unreadSummary(report.unreadSystems ?? []);
   const changes = incident && report.claims ? incidentChanges(report) : [];
   return <div className="analysis-details">
     {incident && <p className="analysis-incident">线上问题 · 告警 <code>{incident.alertId}</code>{incident.systemId && <> · 系统 <code>{incident.systemId}</code></>}</p>}
     <div className="analysis-heading">
       <h3>{incident ? '排查结论' : '分析结论'}</h3>
       {report.confidence && <span>可信度{confidence[report.confidence]}</span>}
-      {!!unread?.length && <span>未读取{unread.join('、')}</span>}
+      {unread && <span title={report.unreadSystems.join('、')}>{unread}</span>}
     </div>
     <Markdown text={report.conclusion} className="shell-answer" headingTag="h3" />
-    {report.recommendation && <>
+    {report.recommendation && report.recommendation !== report.conclusion && <>
       <h3>员工建议</h3>
       <Markdown text={report.recommendation} className="shell-answer" headingTag="h3" />
     </>}

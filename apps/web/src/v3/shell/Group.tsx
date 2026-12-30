@@ -26,7 +26,7 @@ import { TeamRoom } from './TeamRoom';
 import { shellApi, type TeamTimelineItem } from './api';
 import { agentName, EmpAv, Ring, Typing } from './parts';
 import { Profile } from './Profile';
-import { excerpt, deliveryLabel, testSummary, deliveryProof, versionOf, meetingEvidence } from './evidence';
+import { excerpt, deliveryLabel, testSummary, currentRequest, deliveryFocus, deliveryProof, versionOf, meetingEvidence } from './evidence';
 import { useGroupMentions } from './GroupMentions';
 import { Voice } from './Voice';
 import { currentProgress, WorkTerminal } from './WorkTerminal';
@@ -201,6 +201,8 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
   const followsPlan = !answerNote && owner && last?.kind === 'plan' && last.taskId === session.task.id
     && last.actor.kind === 'employee' && last.actor.id === owner.id;
   const review = session.task.state === 'review' ? versionOf(session) : undefined;
+  const request = review && currentRequest(session.mr, deliveryProof(session));
+  const reviewFocus = review && deliveryFocus(session);
   const design = session.session.taskCard?.stage === 'design' ? session.session.taskCard : null;
   const readOnlyPreview = session.p1Features?.readOnlyPreview;
   const handoff = myHandoff(session);
@@ -351,8 +353,8 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
             project={projects.find(p=>p.id===session.task.projectId)} refresh={refreshChats}/>
           </div>}
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{agentName(owner.name)}<small>{owner.skillLabel ?? ''}</small></div>
-          <div>{canDecide ? (review.report ? '请核对报告里的结论和依据。' : '请对照验收条件检查这版改动。') : '等负责人验收。'}</div>
-          <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+markdownText(session.task.title)}</h2>
+          <div>{canDecide ? (review.report ? '请看结论和依据，再决定是否通过。' : reviewFocus ? markdownText(reviewFocus) : '请按验收条件检查这版改动。') : '已提交，等负责人验收。'}</div>
+          <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : request ? deliveryLabel(session)+' #'+request.iid : `成果 v${review.version}`}{!review.report && ' · '+markdownText(session.task.title)}</h2>
             {review.report && session.task.baseSha && <div className="tiny">本次检查的提交 <code title={session.task.baseSha}>{session.task.baseSha.slice(0,12)}</code></div>}
             {review.report ? <div className="report-preview">{excerpt(markdownText('conclusion' in review.report ? review.report.conclusion : review.report.summary), 156)}</div> :
               <div className="sub">{changeSummary(session,review.version)}</div>}
@@ -431,7 +433,7 @@ function Item({ item, intake, employees, submittedAt, submitted }: { intake?: Re
 
 function changeSummary(session: V3Session, version: number): string {
   const delivery = session.deliveries.find((item) => item.version === version);
-  if (delivery?.report) return 'conclusion' in delivery.report ? '已提交分析报告' : '已提交评审报告';
+  if (delivery?.report) return excerpt(markdownText('conclusion' in delivery.report ? delivery.report.conclusion : delivery.report.summary), 100);
   const files = delivery?.codingArtifacts?.status === 'available' ? delivery.codingArtifacts.files : [];
   const add = files.reduce((n, file) => n + (file.additions ?? 0), 0), del = files.reduce((n, file) => n + (file.deletions ?? 0), 0);
   const proof = deliveryProof(session);
@@ -527,6 +529,8 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
   const owner = employeeOf(employees, session.task.employeeId);
   const members = memberIds(session, employees).map((id) => employeeOf(employees, id)!).filter(Boolean);
   const review = session.task.state === 'review' ? versionOf(session) : undefined;
+  const request = review && currentRequest(session.mr, deliveryProof(session));
+  const reviewFocus = review && deliveryFocus(session);
   const handoff = myHandoff(session);
   const canDecide = !handoff && !session.p1Features?.readOnlyPreview && session.p1Features?.canDecideDelivery !== false;
   const canApprove = gate && canApproveGate(session, gate);
@@ -547,8 +551,8 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
       if (conversation !== group) location.hash = shellLink('/g/' + encodeURIComponent(session.task.id) + '?focus=gate');
       else focusGate(group.thread.current);
     }}>定位审批</button> }
-    : review ? { title: (designStage ? '设计方案 v' + review.version : session.mr ? 'PR #' + session.mr.iid : '成果 v' + review.version) + (canDecide ? ' 等你审阅' : ' 待审阅'),
-      desc: designStage && review.report && 'conclusion' in review.report ? review.report.conclusion : changeSummary(session, review.version),
+    : review ? { title: (designStage ? '设计方案 v' + review.version : request ? deliveryLabel(session) + ' #' + request.iid : '成果 v' + review.version) + (canDecide ? ' 等你审阅' : ' 待审阅'),
+      desc: reviewFocus ? markdownText(reviewFocus) : changeSummary(session, review.version),
       acts: <>{!designStage && <button type="button" className="btn ink sm" onClick={() => go({ kind: 'diff' })}>{review?.report ? '查看报告' : '看改动'}</button>}
         {canDecide && <AcceptDelivery session={session} className={designStage ? 'btn ink sm' : 'btn sm'} label={designStage ? '确认方案' : '通过'} disabled={busy} accept={manualConfirmation => void act(() => group.accept(manualConfirmation))}/>}</> }
     : session.task.state==='waiting' && session.task.waitReason==='question' && session.questions.length ? { title: canAnswerQuestions(session) ? '有问题等你回答' : '等待负责人回答', desc: session.questions[0]?.prompt ?? '',

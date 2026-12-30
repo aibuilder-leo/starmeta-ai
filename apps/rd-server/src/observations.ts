@@ -6,7 +6,7 @@ import type { BrowserAction } from './providers/browser';
 import { sanitizeEvidenceText } from './evidence-text';
 import { contentHash } from './runtime-files';
 import type { Store } from './store';
-import type { ObservationRow } from './v3-store';
+import type { ObservationRow, ProjectSystemRow } from './v3-store';
 
 /**
  * 页面观察留存（技术方案 5.3 / 7.3，开发计划 V7 步骤 3）。
@@ -197,14 +197,20 @@ export interface ObserveRuntime {
 }
 
 /** 分析报告的平台渲染（Markdown）；只含平台校验后的结论与引用，不含页面原文。 */
-export function renderAnalysisReport(report: AnalysisReport): string {
+export function renderAnalysisReport(report: AnalysisReport, systems: Pick<ProjectSystemRow, 'id' | 'kind'>[] = []): string {
+  const labels: Record<SystemKind, string> = { monitor: '监控', log: '日志', pipeline: '流水线' };
+  const unread = report.unreadSystems.map(id => {
+    const kind = systems.find(item => item.id === id)?.kind ?? id;
+    return kind === 'monitor' || kind === 'log' || kind === 'pipeline' ? labels[kind] : '其他系统';
+  });
   const lines = [
     '# 分析报告',
     '',
-    `- 结论：${report.conclusion}`,
-    `- 可信度：${report.confidence}`,
-    `- 未读系统：${report.unreadSystems.length ? report.unreadSystems.join('、') : '无'}`,
-    `- 建议：${report.recommendation || '无'}`,
+    report.conclusion,
+    '',
+    '结论可信度' + ({ high: '高', medium: '中等', low: '低' }[report.confidence]) + '。' +
+      (unread.length ? '本次有 ' + unread.length + ' 个系统未读取（' + [...new Set(unread)].join('、') + '）。' : ''),
+    ...(report.recommendation && report.recommendation !== report.conclusion ? ['', '## 下一步建议', '', report.recommendation] : []),
     '',
     '## 依据',
     '',
@@ -216,7 +222,7 @@ export function renderAnalysisReport(report: AnalysisReport): string {
     lines.push(`${index + 1}. [${claim.status === 'confirmed' ? '已确认' : '未确认'}] ${claim.text}${refs ? `（${refs}）` : ''}`);
   }
   if (report.notRuledOut.length) {
-    lines.push('', '## 未排除项', '', ...report.notRuledOut.map((item) => `- ${item}`));
+    lines.push('', '## 还需核实', '', ...report.notRuledOut.map((item) => `- ${item}`));
   }
   return `${lines.join('\n')}\n`;
 }
