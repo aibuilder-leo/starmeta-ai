@@ -67,6 +67,15 @@ export const WpsReply = z.strictObject({ target: z.enum(['user', 'chat']), text:
   targetId: id.optional(), replyTo: id.optional(), card: WpsApprovalCard.optional() });
 export type WpsReply = z.infer<typeof WpsReply>;
 
+// The gateway constructs the private actions. Callers cannot choose a link or a conversation.
+export const WpsMeetingCard = z.union([
+  z.strictObject({ state: z.literal('pending'), code: z.string().regex(/^[A-F0-9]{8}$/),
+    subject: z.string().trim().min(1).max(100), endedAt: z.int().positive(), expiresAt: z.int().positive(),
+    indexed: z.boolean() }),
+  z.strictObject({ state: z.enum(['confirmed','cancelled','expired']), messageId: id }),
+]);
+export type WpsMeetingCard = z.infer<typeof WpsMeetingCard>;
+
 export const WpsNotification = z.strictObject({
   taskId: id, userId: id, projectId: id, since: z.iso.datetime(),
   kind: z.enum([...AttentionKind.options, 'done', 'partial', 'cancelled']),
@@ -239,7 +248,8 @@ export const WpsGatewayRpc = {
     input: WpsRobotMessage.pick({ messageId: true, chatId: true }),
     output: z.strictObject({ ok: z.literal(true) }),
   },
-  send: { input: WpsReply.extend({ id }).refine(m => !m.card || (m.target === 'user' && !m.replyTo && !m.targetId),
+  send: { input: WpsReply.extend({ id, meetingCard: WpsMeetingCard.optional() }).refine(m =>
+    !(m.card && m.meetingCard) && (!(m.card || m.meetingCard) || (m.target === 'user' && !m.replyTo && !m.targetId)),
     'Approval cards belong to the bound private recipient'),
     output: z.strictObject({ messageId: id, textFallback: z.literal(true).optional() }) },
   /** 试点群最近的文本消息，按时间升序。 */

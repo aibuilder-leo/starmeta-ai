@@ -629,3 +629,30 @@ it('isolates applications with the same company and roster, including web login 
   nextUser = 'u1';
   await expect(matched.login({ code: 'temporary' })).resolves.toMatchObject({ wpsUserId: 'u1' });
 });
+
+it('builds meeting actions only for the verified recipient and removes both controls on update', async () => {
+  const client=await start();
+  const updates:string[]=[];
+  upstream=(url,init)=>{
+    if(url.pathname==='/v7/chats/get_p2p_chat')return {id:'private-chat',type:'p2p'};
+    if(url.pathname==='/v7/messages/sent-1/update'){updates.push(String(init.body));return {};}
+  };
+  const to={target:'user' as const,id:'u1',text:'fallback'};
+  const meetingCard={state:'pending' as const,code:'ABCD5678',subject:'评审',endedAt:Date.now(),expiresAt:Date.now()+86400000,indexed:true};
+  await expect(client.send({...to,target:'chat',meetingCard})).rejects.toThrow();
+  await client.send({...to,meetingCard});
+  const raw=JSON.stringify(sent[0]);
+  expect(raw).toContain('确认整理');
+  expect(raw).toContain('取消');
+  expect(raw).not.toMatch(/确认启动|取消任务|fallback|30 分钟/);
+  for(const action of ['确认','取消']) expect(decodeURIComponent(raw)).toContain(JSON.stringify({text:action+' ABCD5678'}));
+  expect(raw).toContain('chat_id=private-chat');
+  for(const state of ['confirmed','cancelled','expired'] as const)
+    await client.send({...to,meetingCard:{state,messageId:'sent-1'}});
+  expect(updates).toHaveLength(3);
+  expect(updates.join('')).not.toMatch(/ABCD5678|sendMsg|button|fallback/);
+  expect(sent).toHaveLength(1);
+  upstream=()=>({id:'grp',type:'group'});
+  expect(await client.send({...to,meetingCard})).toMatchObject({textFallback:true});
+  expect(sent[1]).toMatchObject({type:'text',receiver:{type:'user',receiver_id:'u1'}});
+});

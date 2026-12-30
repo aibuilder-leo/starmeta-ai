@@ -33,7 +33,12 @@ it('only reads five unique in-range meetings from this user’s list and labels 
     .mockResolvedValueOnce(ready('决定复核。Bearer abcdefghijklmnop'))
     .mockResolvedValueOnce({status:'forbidden'}).mockResolvedValueOnce({status:'pending'})
     .mockRejectedValueOnce(new Error('do not expose this')).mockResolvedValue({status:'empty'});
-  const result = await meetingContext(question,inquiry,read,signal);
+  const progress = vi.fn();
+  const result = await meetingContext(question,inquiry,read,signal,progress);
+  expect(progress.mock.calls.map(([value])=>value)).toEqual([
+    ...[0,1,2,3,4].map(checked=>({stage:'reading',found:7,target:5,checked,read:checked ? 1 : 0})),
+    {stage:'writing',found:7,target:5,checked:5,read:1},
+  ]);
   expect(result[0]).toMatchObject({role:'system',content:expect.stringContaining(replyStyle)});
   expect(read.mock.calls.map(([op])=>op)).toEqual([lastWeek,...['6','5','4','3','2'].map(meetingId=>({kind:'transcript',meetingId}))]);
   const data = result.at(-1)!.content;
@@ -87,4 +92,25 @@ it.runIf(process.env.WPS_CLI_TEST_BINARY)('passes the exact calendar interval to
   expect(requests.map(url=>url.pathname)).toEqual(['/v7/meetings','/v7/meetings/a']);
   expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({start_time:String(start),end_time:String(end),page_size:'20'});
   expect(result).toEqual({...ready(JSON.stringify([{id:'a',title:'上周',start,end}])),truncated:true});
+});
+
+it('uses only the delegated user for each transcript part, without a process per part', async () => {
+  const auth:string[]=[];
+  const client = new OfficialWpsClient({appId:'test',appSecret:'unit',companyId:'test',
+    fetch:async(url,init)=>{
+      auth.push(new Headers(init?.headers).get('authorization') ?? '');
+      const path=new URL(String(url)).pathname;
+      if(path==='/v7/meetings/m/minutes') return Response.json({data:{items:[{id:'a'},{id:'b'}]}});
+      return Response.json({data:{paragraphs:[{sentenses:[{text:path.endsWith('/a/transcript')?'一':'二'}]}]}});
+    }});
+  expect(await client.personalCli('owner',{kind:'transcript',meetingId:'m'})).toEqual(ready('一\n二'));
+  expect(auth).toEqual(Array(3).fill('Bearer owner'));
+});
+
+it('does not read another transcript after cancellation during a read', async () => {
+  const ac=new AbortController();
+  const read=vi.fn().mockResolvedValueOnce(ready(JSON.stringify([row('a',start),row('b',end)])))
+    .mockImplementationOnce(async()=>{ac.abort();return ready('私有内容');});
+  await expect(meetingContext(question,inquiry,read,ac.signal)).rejects.toMatchObject({name:'AbortError'});
+  expect(read).toHaveBeenCalledTimes(2);
 });

@@ -24,14 +24,24 @@ export const ChatCreate = z.strictObject({ projectId: z.string().min(1).max(200)
   .refine(body => !(body.projectId && body.employeeId), { message: '员工私聊不能同时绑定项目' });
 export type ChatSummary = z.infer<typeof ChatSummary>;
 
+// Transient counters only. Never put meeting identifiers or excerpts in the stream.
+export const MeetingProgress = z.discriminatedUnion('stage', [
+  z.strictObject({ stage: z.enum(['list', 'result']) }),
+  z.strictObject({ stage: z.enum(['reading', 'writing']), found: z.int().min(0).max(20),
+    target: z.int().min(0).max(5), checked: z.int().min(0).max(5), read: z.int().min(0).max(5) }),
+]).refine(p => !('read' in p) || (p.read <= p.checked && p.checked <= p.target && p.target <= p.found &&
+  (p.stage === 'reading' ? p.checked < p.target : p.checked === p.target)));
+export type MeetingProgress = z.infer<typeof MeetingProgress>;
+
 export const ChatTurn = z.object({
+  meetingProgress: MeetingProgress.optional(),
   id: z.uuid(),
   text: ChatPrompt,
   reply: z.string(),
   reviewTaskId: z.string().min(1).optional(),
   state: z.enum(['running', 'completed', 'cancelled', 'failed']),
   createdAt: z.iso.datetime(),
-}).strict();
+}).strict().refine(t => !t.meetingProgress || t.state === 'running');
 export type ChatTurn = z.infer<typeof ChatTurn>;
 
 export const ChatView = z.object({ chat: ChatSummary, turns: z.array(ChatTurn) }).strict();

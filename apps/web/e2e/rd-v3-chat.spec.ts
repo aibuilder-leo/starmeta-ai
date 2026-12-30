@@ -19,7 +19,7 @@ const answer = [
   '~~~ts', 'const value = 123;', '~~~',
 ].join('\n');
 
-async function conversation(page: Page, initial: 'completed' | 'running' = 'completed', content = answer) {
+async function conversation(page: Page, initial: 'completed' | 'running' = 'completed', content = answer, meeting = false) {
   const writes: {path:string; body:unknown}[] = [];
   let state: string = initial;
   await page.route('**/rd-api/api/**', route => {
@@ -35,13 +35,14 @@ async function conversation(page: Page, initial: 'completed' | 'running' = 'comp
       return route.fulfill({status:204});
     }
     if(path === 'chats/' + chat.id + '/stream') {
-      const turn = {id:turnId, text:'**核对**\n金额', reply:initial === 'running' ? '已检查第一笔' : content, state, createdAt};
+      const turn = {id:turnId, text:'**核对**\n金额', reply:meeting ? '' : initial === 'running' ? '已检查第一笔' : content, state, createdAt,
+        ...(meeting && state==='running' ? {meetingProgress:{stage:'reading',found:12,target:5,checked:2,read:1}} : {})};
       return route.fulfill({contentType:'text/event-stream', body:'event: snapshot\ndata: '+JSON.stringify({chat, turns:[turn]})+'\n\n'});
     }
     return route.fulfill({status:404, json:{error:{code:'not_found',message:'任务卡不存在'}}});
   });
   await page.goto('/#/v3/chat/'+chat.id+'?shell=3');
-  await expect(page.locator('.body .shell-answer').first()).toBeVisible();
+  if (!meeting) await expect(page.locator('.body .shell-answer').first()).toBeVisible();
   return writes;
 }
 
@@ -354,4 +355,16 @@ test('生成中的对话删除被拒绝，取消后仍可在新旧对话间切�
   await expect(field).toHaveValue('新对话草稿');
   await nav.getByRole('button', { name:chat.title, exact:true }).click();
   await expect(field).toHaveValue('原对话草稿');
+});
+
+test('会议进度按本人查询计数，停止后不把进度当作回答',async({page})=>{
+  const writes=await conversation(page,'running','',true);
+  const status=page.getByRole('status').filter({hasText:'正在读取第 3 / 5 场转写'});
+  await expect(status).toContainText('查到 12 场 · 已读 1 场');
+  await expect(page.getByRole('progressbar',{name:'已检查的会议'})).toHaveAttribute('value','2');
+  await page.getByRole('button',{name:'停止生成'}).click();
+  await expect(page.getByText('已停止生成')).toBeVisible();
+  await expect(status).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'复制回复'})).toHaveCount(0);
+  expect(writes).toEqual([{path:'chats/'+chat.id+'/cancel',body:{turnId}}]);
 });

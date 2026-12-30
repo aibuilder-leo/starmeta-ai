@@ -34,7 +34,7 @@ async function hostOffer() {
   const meeting = { meetingId: 'host-only', subject: '导出评审', hostId: 'wps-bob', endedAt: now - 5, resource: null };
   minutes.knownMeetings();
   chatDb.run('UPDATE wps_minutes_since SET at=at-60000');
-  const text = minutes.announce(meeting, request.caller, account)!;
+  const text = minutes.announce(meeting, request.caller, account)!.text;
   const confirmation = /确认码为 ([A-F0-9]{8})/u.exec(text)![1]!;
   const form: WpsMeetingGrant = { projectId, confirmation, code: 'one-time-wps-code', kind: 'minutes' };
   return { ...pair, request, account, meeting, text, form };
@@ -131,7 +131,7 @@ it('reads a meeting transcript only after its host confirms, retries a late tran
   expect(minutes.knownMeetings()).toEqual([]);
   chatDb.run('UPDATE wps_minutes_since SET at=at-600000');
   expect(minutes.announce({ ...meeting, meetingId: 'old', endedAt: now - 3600 }, caller, account)).toBeUndefined();
-  const text = minutes.announce(meeting, caller, account)!;
+  const text = minutes.announce(meeting, caller, account)!.text;
   expect(text).toContain('还没有读取会议内容');
   expect(text).toContain('仅供你本人检索');
   const recovery = await conversation.handle(input('待确认会议'));
@@ -273,15 +273,21 @@ it('rolls back a failed index with the note and retries the same offer without d
   minutes.knownMeetings();
   chatDb.run('UPDATE wps_minutes_since SET at=at-60000');
   const meeting: WpsMeeting = { meetingId: 'retry', subject: '超时评审', hostId: 'wps-bob', endedAt: now - 5, resource: { kind: 'minutes', id: 'm' } };
-  const text = minutes.announce(meeting, caller, wpsAccountKey(caller, projectId, 'v1'))!;
+  const text = minutes.announce(meeting, caller, wpsAccountKey(caller, projectId, 'v1'))!.text;
   const command = '确认 ' + confirmationCode([{ target: 'user', text }]);
   const db = store.database;
   db.exec("CREATE TEMP TRIGGER reject_terms BEFORE INSERT ON meeting_knowledge_terms BEGIN SELECT RAISE(ABORT, 'disk'); END;");
   expect((await conversation.handle(input(command)))[0]!.text).toContain('同一个确认码重试');
+  minutes.recordCard(wpsAccountKey(caller, projectId, 'v1'), command.slice(-8), 'retry-card');
+  const retry = (await conversation.handle(input(command)))[0]!.text;
+  expect(retry).toContain('原卡的「确认整理」');
+  expect(retry).not.toContain('确认码');
+  expect(minutes.cardUpdates()).toEqual([]);
   expect(saved()).toEqual([]);
   expect(db.get('SELECT 1 FROM meeting_knowledge')).toBeUndefined();
   db.exec('DROP TRIGGER reject_terms');
   expect((await conversation.handle(input(command)))[0]!.text).toContain('已收录');
+  expect(minutes.cardUpdates()).toMatchObject([{message_id:'retry-card',state:'confirmed'}]);
   expect(saved()).toMatchObject([{ knowledgeIndexed: true, actions: [{ text: '林岚：需要修复导出超时' }] }]);
 });
 
@@ -332,4 +338,30 @@ it('pages a year through bounded windows, binds cursors and supports a specific 
   const older=await minutes.hosted(request,account,meeting.hostId,{meetings,transcript},undefined,{range:'calendar',month:'2025-02'});
   expect(older.period).toBe('2025-02-01 至 2025-02-28');
   expect(transcript).not.toHaveBeenCalled();
+});
+
+it('only updates the delivered personal meeting card on terminal state, not on wrong-user or duplicate decisions', async()=>{
+  const {minutes,account,form,conversation,input,actor,alice,saved,chatDb}=await hostOffer();
+  minutes.recordCard(account,form.confirmation,'original');
+  const cmd='取消 '+form.confirmation;
+  await conversation.handle({...input(cmd),caller:actor(alice.userId)});
+  expect(minutes.cardUpdates()).toEqual([]);
+  await conversation.handle(input(cmd));
+  await conversation.handle(input('确认 '+form.confirmation));
+  const [update]=minutes.cardUpdates();
+  expect(update).toMatchObject({account_key:account,message_id:'original',state:'cancelled'});
+  expect(saved()).toHaveLength(0);
+  minutes.cardUpdated(update!.id,'different');
+  expect(minutes.cardUpdates()).toEqual([update]);
+  minutes.cardUpdated(update!.id,'original');
+  expect(minutes.cardUpdates()).toEqual([]);
+  expect(chatDb.get('SELECT state FROM wps_minutes')).toEqual({state:'cancelled'});
+});
+
+it('expires meeting buttons after the offer deadline and retains the pending update for retry',async()=>{
+  const {minutes,account,form,chatDb}=await hostOffer();
+  minutes.recordCard(account,form.confirmation,'expired');
+  chatDb.run('UPDATE wps_minutes SET expires_at=?',Date.now()-1);
+  minutes.expire();
+  expect(minutes.cardUpdates()).toMatchObject([{message_id:'expired',state:'expired'}]);
 });

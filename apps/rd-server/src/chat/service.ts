@@ -69,6 +69,7 @@ export interface ChatRun extends PrivateReads {
   /** Server-side, extended read-only research turn. */
   discovery?: boolean;
   meetings?: MeetingRequest;
+  progress?: (value: NonNullable<ChatTurn['meetingProgress']>) => void;
   employeeId?: string;
   modelTaskId?: string;
   chatId: string;
@@ -284,6 +285,12 @@ export class ChatService {
       const personal = !employeeId && !draft && !handoff;
       // Only the signed-in web assistant receives both private capabilities.
       const meetings = personal && history && wps ? meetingRequest(turn.text) : undefined;
+      const progress: NonNullable<ChatRun['progress']> = value => {
+        if (!allowed()) { controller.abort(); return; }
+        turn.meetingProgress = value;
+        this.publish(id, { type: 'turn', data: { ...turn } });
+      };
+      if (meetings) progress({stage:'list'});
       await measureCall(this.db, employeeId ? 'private_chat' : 'chat', () => this.runtime.run({
         chatId: id,
         ...(employeeId ? { employeeId } : {}),
@@ -294,7 +301,7 @@ export class ChatService {
             current = result?.active;
             if (allowed()) return result;
           }} : personal && wps && (meetings || asksWps(turn.text))
-            ? {...(meetings ? {meetings} : {}), wps:async (op)=>{ signal.throwIfAborted(); return allowed()?wps(op):undefined; }} : {}),
+            ? {...(meetings ? {meetings, progress} : {}), wps:async (op)=>{ signal.throwIfAborted(); return allowed()?wps(op):undefined; }} : {}),
         text: turn.text,
         signal,
         ...(system ? { system } : {}),
@@ -320,6 +327,7 @@ export class ChatService {
     } catch {
       turn.state = signal.aborted ? 'cancelled' : 'failed';
     } finally {
+      delete turn.meetingProgress;
       clearInterval(check);
       clearTimeout(update);
       this.active.delete(id);

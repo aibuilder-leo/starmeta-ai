@@ -44,7 +44,7 @@ it('cites a host-confirmed WPS decision in its project group and keeps it out of
     chatDb.run('UPDATE wps_minutes_since SET at=at-60000');
     const meeting: WpsMeeting = { meetingId: 'test-meeting', subject: '雪松评审', hostId: 'wps-host',
       endedAt: Math.floor(Date.now() / 1000) - 10, resource: { kind: 'minutes', id: 'test-minutes' } };
-    const prompt = minutes.announce({ ...meeting, subject: meeting.subject + ' token=syntheticOnly' }, caller, account)!;
+    const prompt = minutes.announce({ ...meeting, subject: meeting.subject + ' token=syntheticOnly' }, caller, account)!.text;
     expect(prompt).not.toContain('syntheticOnly');
     expect(prompt).toContain('仅供你本人检索');
     expect(transcript).not.toHaveBeenCalled();
