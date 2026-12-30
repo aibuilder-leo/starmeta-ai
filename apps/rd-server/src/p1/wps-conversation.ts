@@ -233,7 +233,7 @@ export class WpsConversation {
     };
     const turn = chat.send(scope.owner, id, ChatSend.parse({ text: input.text, requestId: turnId(scope.origin, input.requestId) }),
       allowed, undefined, () => this.messages.take(scope.owner), undefined,
-      input.chatType==='p2p' && this.cliRead ? op=>this.cliRead!(input.caller,op,allowed) : undefined);
+      input.chatType==='p2p' && this.cliRead ? {wps:op=>this.cliRead!(input.caller,op,allowed)} : undefined);
     const result = turn.state !== 'running' ? turn : await new Promise<ChatTurn>(resolve => {
       const stop = chat.watch(scope.owner, id, event => {
         if (event.type !== 'turn' || event.data.id !== turn.id || event.data.state === 'running') return;

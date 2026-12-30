@@ -11,6 +11,7 @@ import type { DshModelConfig } from '../dsh-coding';
 import { DSH_ENGINE_VERSION, disabledSdkPlugins, dshSourceRoot, launchDsh } from '../dsh-process';
 import { authorized, body, json, openRuntimeListener } from '../runtime-http';
 import type { ChatRun, ChatRuntime } from './service';
+import { historyContext } from './history-tool';
 import { wpsContext } from './wps-tool';
 import { handoffPrompt } from './handoff-prompt';
 
@@ -59,6 +60,16 @@ export class DshChatRuntime implements ChatRuntime {
     const failed = new AbortController();
     const timeout = config.timeoutMs ?? (input.discovery ? 480_000 : 180_000);
     const signal = AbortSignal.any([userSignal, failed.signal, AbortSignal.timeout(timeout)]);
+    const endpoint = config.baseUrl + '/chat/completions';
+    const headers = { 'content-type':'application/json', ...(config.apiKey?{authorization:`Bearer ${config.apiKey}`}:{}) };
+    const plan = async (request: object) => {
+      const res = await this.fetchImpl(endpoint, {method:'POST', redirect:'error', signal, headers,
+        body:JSON.stringify({model:config.model,...request,...modelLimits(config)})});
+      if (!res.ok) { await res.body?.cancel(); throw new Error('read_plan_failed'); }
+      return res.json();
+    };
+    const history = input.history && await historyContext(text, input.history, plan, signal);
+    if (history?.reply) { input.emit(history.reply); return; }
     const token = randomBytes(32).toString('hex');
     let modelCalled = false;
     const proxy = await openRuntimeListener(home, (request, response) => { void (async () => {
@@ -69,17 +80,10 @@ export class DshChatRuntime implements ChatRuntime {
       try {
         const requested = await body(request) as { messages?: unknown[] };
         if (!Array.isArray(requested.messages)) return json(response, 400, { error: 'invalid_prompt' });
-        const endpoint=`${config.baseUrl}/chat/completions`;
-        const headers={ 'content-type':'application/json', ...(config.apiKey?{authorization:`Bearer ${config.apiKey}`}:{}) };
-        if(input.wps) {
-          const context=await wpsContext(text,input.wps,async body=>{
-            const res=await this.fetchImpl(endpoint,{method:'POST',redirect:'error',signal,headers,
-              body:JSON.stringify({model:config.model,...body,...modelLimits(config)})});
-            if(!res.ok){await res.body?.cancel();throw new Error('wps_plan_failed');}
-            return res.json();
-          },signal);
-          requested.messages.push(...context);
-        }
+        // Never replay an earlier authorized answer as evidence for a new history request.
+        if (history?.active && !history.active()) return json(response, 403, {error:'read_revoked'});
+        if (history) requested.messages = history.messages;
+        else if (input.wps) requested.messages.push(...await wpsContext(text, input.wps, plan, signal));
         const result = await this.fetchImpl(endpoint, {
           method: 'POST', redirect: 'error', signal,
           headers: { ...headers, accept: 'text/event-stream' },
