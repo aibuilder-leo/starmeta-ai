@@ -1,3 +1,4 @@
+import { replyStyle } from '../plain-language';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -104,8 +105,8 @@ export function registerGroups(app: FastifyInstance, cp: ControlPlane, rounds: R
       });
       notify(group.id);
     };
-    void rounds.run('group', persona + '\n在项目群里只讨论本条提问。需要实际操作时请建议用户整理成任务。', recentMessages(recent), active,
-      () => '本地模拟 · 我收到了这条讨论。可以先列出预期行为、影响范围和验收条件，再整理成任务。', { id: employeeId, query: recent.at(-1)?.text ?? '', cite: urls => { citations = urls; } })
+    void rounds.run('group', replyStyle + '\n' + persona + '\n在项目群里只讨论本条提问。需要实际操作时请建议用户整理成任务。', recentMessages(recent), active,
+      () => '本地模拟 · 你希望改完后看到什么结果？说清这一点，就能整理成任务。', { id: employeeId, query: recent.at(-1)?.text ?? '', cite: urls => { citations = urls; } })
       .then(finish, () => finish());
   }
 

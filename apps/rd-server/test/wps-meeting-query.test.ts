@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { replyStyle } from '../src/plain-language';
 import { meetingContext, meetingRequest } from '../src/chat/meeting-query';
 import { OfficialWpsClient } from '../src/wps-official';
 
@@ -33,6 +34,7 @@ it('only reads five unique in-range meetings from this user’s list and labels 
     .mockResolvedValueOnce({status:'forbidden'}).mockResolvedValueOnce({status:'pending'})
     .mockRejectedValueOnce(new Error('do not expose this')).mockResolvedValue({status:'empty'});
   const result = await meetingContext(question,inquiry,read,signal);
+  expect(result[0]).toMatchObject({role:'system',content:expect.stringContaining(replyStyle)});
   expect(read.mock.calls.map(([op])=>op)).toEqual([lastWeek,...['6','5','4','3','2'].map(meetingId=>({kind:'transcript',meetingId}))]);
   const data = result.at(-1)!.content;
   for (const value of ['2025-12-29 00:00','2026-01-04 23:59','决定复核','权限','尚未生成','暂时无法读取','没有可用转写','最多读取 5 场','"truncated":true'])

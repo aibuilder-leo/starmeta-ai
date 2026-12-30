@@ -10,7 +10,7 @@ type Notify = (caller: CallerContext, card: { summary: string; path: string },
   stillAllowed: () => boolean) => Promise<{ messageId: string }>;
 
 const labels: Record<WpsNotification['kind'], string> = {
-  gate: '有操作待你审批', review: '有成果待你审阅', question: '有问题待你回答', publish: '发布结果待你核对',
+  gate: '请审批这项操作', review: '请验收这次交付', question: '有个问题需要你确认', publish: '请核对发布结果',
   failed: '执行失败，请查看原因', done: '已完成', partial: '已部分验收', cancelled: '已取消',
 };
 

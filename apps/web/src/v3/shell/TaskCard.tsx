@@ -133,7 +133,7 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
   return <>{card.requestText && !repeated && <div className="m me"><Question text={card.requestText}/></div>}
     <div className="m"><AssistantMark/><div className="body"><div className="who">SkyCoder<small>助手</small></div>
       {card.state === 'paused' ? <><div role="status">{pausedText[card.paused?.reason ?? 'runtime_failed']}</div><div className="quick"><button onClick={onRetry}>重新整理</button></div></> :
-        <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，SkyCoder 会查看项目代码并提交分析报告。' : 'SkyCoder 已整理好任务卡，请核对验收条件和交付方式。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : markdownText(card.title)}</h2>
+        <><div>{card.state === 'started' ? '已按任务卡启动。' : analysis ? '确认后，SkyCoder 只读代码，交付一份分析报告。' : '请核对验收条件和交付方式。确认后才开工。'}</div><div className="card blue task-proposal"><h2>{analysis && card.title === card.requestText ? '代码库分析报告' : markdownText(card.title)}</h2>
           {card.latestBranch && <p>启动时核对 GitHub 最新主分支 {project?.baseBranch}，无法确认时暂停，不使用旧版本代替。</p>}
           {limitSource && <details><summary>{analysis ? '沿用本次对话的分析范围' : '沿用本次对话中「不要推送」的要求'}</summary><TaskText text={limitSource} /></details>}
           {!followUp && card.lastFollowUp && <p role="status">{card.lastFollowUp==='apply' ? '已将补充加入验收条件。' : '上一条仅用于讨论，任务要求未变。'}</p>}
@@ -176,19 +176,19 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
               {!editing && !optional && (!e || stale(stage) ? <span className="chip warn">{problem ?? '请重新选择员工'}</span> : !analysis && stage === 'design' && <span className="chip">先做</span>)}</div>;
           })}</div></details>}
           {editing && !analysis && !employees.some(e => valid(e,'review')) &&
-            <p className="tiny" role="status">暂无其他在线员工可交叉检查。添加本项目的评审员工后，点击「刷新名单」。</p>}
+            <p className="tiny" role="status">还没人能复核。请先给项目添加评审员工，再点「刷新名单」。</p>}
           {editing && !analysis && !card.baseline && !card.reportSource && <div className="set-r"><span className="grow">先出设计方案</span><button className={'switch2' + (needsDesign ? ' on' : '')} role="switch" aria-label="先出设计方案" aria-checked={needsDesign} aria-pressed={needsDesign} onClick={() => setDesign(!needsDesign)} /></div>}
-          {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">开始后将创建任务群。你和参与分工的岗位可见任务和项目上下文，私聊仍仅本人可见。</div>}
+          {card.state === 'proposed' && !noAnalyst && <div className="task-disclosure">开工时会建任务群。你和参与任务的员工能看到需求和项目资料，私聊只有你能看。</div>}
           {followUp && !editing && !editingCriteria && <FollowUp key={followUp.id} card={card} turn={followUp}
             busy={busy || !!waiting || followUp.state==='running'} decide={value=>void update(async()=>{
               onUpdate(await cardApi.followUp(card,value));
             })}/>}
           {checkout && canAssign && !editing && !noAnalyst && <div className="setup-reason">
-            <b>还需项目负责人确认代码检出</b>
-            <p>草稿已保留。确认检出后，仍需单独开始任务。</p>
+            <b>需要项目负责人允许 SkyCoder 把代码复制到云端沙箱</b>
+            <p>草稿已保存。授权后，点「开始任务」才会开工。</p>
             {onHire && <button type="button" className="btn sm" disabled={busy} onClick={() => setAuthorize(true)}>确认检出</button>}
             {authorize && onHire && <div className="project-draft"><Dialog open title="确认代码检出到云端沙箱" onClose={() => { if (!busy) setAuthorize(false); }}>
-              <p>允许「{project.name}」在本次及后续任务中检出到云端沙箱。SkyCoder 读取的代码会发送给已配置的模型服务。可在项目运行设置中撤销。</p>
+              <p>本次和以后的任务都可以把「{project.name}」的代码复制到云端沙箱。SkyCoder 会把读取的代码发给已配置的模型服务。你可以在项目运行设置里撤销授权。</p>
               <div className="acts">
                 <button type="button" className="btn" disabled={busy} onClick={() => setAuthorize(false)}>取消</button>
                 <button type="button" className="btn ink" disabled={busy} onClick={() => void update(async () => {
@@ -201,11 +201,11 @@ export function TaskCardMessage({ card, project, projectName, employees, repeate
             </Dialog></div>}
           </div>}
           <div className="acts">{card.state === 'started' && card.startedTaskId ? <a className="btn" href={shellLink('/g/' + card.startedTaskId)}>进入任务群</a>
-            : !canAssign ? <span>你可以查看草稿，发起任务需要项目派活权限。</span>
+            : !canAssign ? <span>你能查看草稿。请让有派活权限的项目成员发起任务。</span>
             : noAnalyst ? available.map(e=><button key={e.id} disabled={busy} className="btn" onClick={() => void update(async () => {
                 const updated = await cardApi.adjust(card,false,[{stage:'design', employeeId:e.id}]);
                 onUpdate(updated);
-                if (!updated.assignments.some(a=>a.employeeId===e.id)) setError('该员工无法接手，请核对岗位和项目权限。');
+                if (!updated.assignments.some(a=>a.employeeId===e.id)) setError('这名员工还不能接手。请检查岗位和项目权限。');
               })}>选择{e.name}</button>)
             : editing ? <><button className="btn ink" disabled={busy || stages.some(unavailable) || editing.version !== card.version}
               onClick={() => void update(async () => { onUpdate(await cardApi.adjust(editing, needsDesign, stages.flatMap(stage => selected[stage] ? [{ stage, employeeId: selected[stage]! }] : []))); edit(null); })}>确认分工</button>

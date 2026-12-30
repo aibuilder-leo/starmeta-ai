@@ -68,7 +68,7 @@ function Execution({v}: Details) {
   const work = boxes.filter(s=>s.purpose==='work').length;
   const verify = boxes.filter(s=>s.purpose==='verify').length;
   const title = lanes.length ? lanes.filter(l=>l.state==='done').length+' / '+lanes.length+' 项分工已交回'
-    : replies ? '计划公示前，收到 '+replies.count+' 项答复'
+    : replies ? '计划发出前，收到 '+replies.count+' 项答复'
     : steps.length ? '计划分成 '+steps.length+' 步' : '等待执行计划';
   const source = [work && work+' 个工作沙箱',verify && verify+' 个独立验证沙箱'].filter(Boolean).join(' · ');
   const items = lanes.length ? lanes.map(l=>l.subject) : steps.map(s=>s.name);
@@ -76,7 +76,7 @@ function Execution({v}: Details) {
   return <Section title={title} note={replies ? replies.label+'。'+operations : operations}
     caption={(lanes.length ? '员工分工' : '计划步骤')+(items.length>3?' · 前 3 项':'')}
     foot={boxes.length ? '本任务的沙箱已回收 '+boxes.filter(s=>s.state==='released').length+' / '+boxes.length : undefined}>
-    <List items={items} empty="计划公示后可以在这里查看。"/>
+    <List items={items} empty="计划发出后，步骤会显示在这里。"/>
   </Section>;
 }
 

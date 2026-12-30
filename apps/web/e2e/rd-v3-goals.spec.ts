@@ -185,11 +185,11 @@ test('参考经验由本人选择自检项，本版只有匹配到通过的命�
   g.state='blocked';g.confirmedAt=at;g.work=data().work;g.version++;
   const refresh=()=>page.getByRole('button',{name:'刷新',exact:true}).click();
   await refresh();
-  await expect(page.getByText(/本版未找到对应/)).toBeVisible();
+  await expect(page.getByText(/还没找到能证明这一项通过的测试结果/)).toBeVisible();
   g.work[0]!.recheckCommands=['batch-retry'];g.version++;
   await refresh();
   await expect(page.getByText(/对应测试已通过.*batch-retry/)).toBeVisible();
-  await expect(page.getByText(/本版未找到对应/)).toHaveCount(0);
+  await expect(page.getByText(/还没找到能证明这一项通过的测试结果/)).toHaveCount(0);
 });
 
 test('刷新收到新证据时撤销旧确认框，失去访问权限后清空私人内容',async({page})=>{

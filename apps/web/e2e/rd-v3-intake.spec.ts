@@ -55,7 +55,7 @@ test('only shows configured intake and approves the exact preview after an expli
   expect(writes.map(c=>c.action)).toEqual(['configure','prepare_branch']);
   await page.getByRole('button',{name:'创建验收分支'}).click();
   await dialog.getByRole('button',{name:'确认'}).click();
-  await expect(page.getByText(/已回读确认/)).toBeVisible();
+  await expect(page.getByText(/已确认分支/)).toBeVisible();
   expect(writes.at(-1)).toEqual({action:'create_branch',issue:'11',expectedVersion:3,branch,expectedSha:sha});
   await expect(page.getByRole('button',{name:'创建验收分支'})).toHaveCount(0);
   await page.setViewportSize({width:390,height:844});
@@ -125,7 +125,7 @@ test('makes patch generation an explicit scoped choice and shows the current res
   await expect(pickup).toBeChecked();
   await pickup.click();
   await expect(pickup).not.toBeChecked();
-  await expect(page.getByText(/重新核验积压的新卡/)).toBeVisible();
+  await expect(page.getByText(/重新开启后，会再检查这段时间收到的新卡/)).toBeVisible();
   await expect(page.getByText('成果待审',{exact:true})).toBeVisible();
   await pickup.click();
   await expect(pickup).toBeChecked();

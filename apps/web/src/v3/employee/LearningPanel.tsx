@@ -17,7 +17,7 @@ const states = { draft: '待评审', ready: '待练习', dismissed: '已搁置' 
 const priorities = { urgent: '优先处理', high: '重点关注', normal: '建议复核' };
 const caseLabels = { positive: '适用题', negative: '排除题', regression: '回归题' };
 const labels = { rejected: '审阅退回', failed: '验证失败', false_pass: '误放行', accepted: '后续通过审阅', passed: '后续验证通过', control: '其他主工作项对照' };
-const outcomes = { edit: '修改已保存，请重新确认。', ready: '已标为待练习，员工配置保持不变。', dismiss: '已搁置，可重新评审。', reopen: '已回到待评审。' };
+const outcomes = { edit: '修改已保存，请重新确认。', ready: '已加入待练习列表，员工配置没变。', dismiss: '已搁置，可重新评审。', reopen: '已回到待评审。' };
 const date = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' });
 
 function parsePage(raw: unknown, target: Target) {
@@ -111,7 +111,7 @@ function ReviewList({ projectId, employeeId, link }: Target & { link: Link }) {
         setNotice('权限、证据或版本已变化，已重新读取提案。');
         reload = true;
       } else {
-        setError(problem instanceof RdApiError && problem.status === 400 ? problem.message : '未确认保存结果，请重试。');
+        setError(problem instanceof RdApiError && problem.status === 400 ? problem.message : '还不确定是否保存成功，请刷新后查看。');
       }
     } finally {
       saving.current = false;
@@ -123,13 +123,13 @@ function ReviewList({ projectId, employeeId, link }: Target & { link: Link }) {
   }
 
   return <>
-    <p className="gl-muted">从近 30 天新建的主工作项中查找返工、验证失败和误放行。提案仅供评审和练习准备，不会自动执行或更改员工配置。</p>
+    <p className="gl-muted">这里会列出近 30 天新建的主任务中哪些返过工、没通过验证，或被错误放行。建议只供评审和练习，不会自动执行或改动员工配置。</p>
     {notice && <p role="status">{notice}</p>}
     {!page && (error ? <div role="alert">{error} <button type="button" onClick={() => void load()}>重新读取</button></div>
       : <p role="status">正在核对来源…</p>)}
     {page && <>
       {!page.items.length && <div className="gl-empty">暂无足够的退回、验证失败或误放行记录可生成提案。</div>}
-      {!page.canManage && !!page.items.length && <p className="gl-muted">可查看提案，编辑和确认由项目负责人操作。</p>}
+      {!page.canManage && !!page.items.length && <p className="gl-muted">你可以看建议。只有项目负责人能编辑和确认。</p>}
       {page.items.map(item => <Proposal key={item.id} item={item} link={link} busy={busy} canManage={page.canManage}
         projectId={projectId} employeeId={employeeId} refresh={load}
         expanded={item.id === expanded} toggle={() => { expand(item.id === expanded ? undefined : item.id); setNotice(''); setError(''); }}
@@ -152,12 +152,12 @@ function Proposal({ item, link, employeeId, projectId, refresh, expanded, toggle
     <button type="button" className="gl-title" aria-expanded={expanded} aria-controls={expanded ? id : undefined} onClick={toggle} disabled={busy}>
       <span className="gl-line"><strong>{item.title}</strong><span className={'gl-state ' + item.state}>{states[item.state]}</span></span>
       <span className="gl-muted"><span className={'gl-priority ' + item.priority}>{priorities[item.priority]}</span>
-        {' · '}{item.taskCount} 个主工作项 · {item.resolvedCount} 个后续通过 · {item.cases.length} 道练习</span>
+        {' · '}{item.taskCount} 项主任务 · 后来通过了 {item.resolvedCount} 项 · {item.cases.length} 道练习</span>
     </button>
     {expanded && <div className="gl-content" id={id}>
       <p className="gl-muted">提案第 {item.version} 版 · 最近发现于 <time dateTime={item.lastSeenAt}>{date.format(new Date(item.lastSeenAt))}</time></p>
-      <p>人工补救 {item.remediationMinutes === null ? '耗时未记录' :
-        `已记录 ${item.remediationMinutes} 分钟，覆盖 ${item.remediationTaskCount}/${item.taskCount} 个主工作项`}</p>
+      <p>{item.remediationMinutes === null ? '还没有人记录补救用时。' :
+        `${item.taskCount} 项任务中，有 ${item.remediationTaskCount} 项记录了人工补救用时，共 ${item.remediationMinutes} 分钟。`}</p>
       {item.changed && <p className="gl-attention">来源或员工配置有变，原决定已失效。请复核新草稿。</p>}
       <details className="gl-evidence">
         <summary>查看来源与后续结果（{item.evidence.length}）</summary>

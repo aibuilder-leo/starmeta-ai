@@ -1,3 +1,4 @@
+import { lessonCount } from '../copy';
 import { TaskText } from '../Markdown';
 import { projectStatus } from '../employee/assignments';
 import { useContext, useEffect, useState } from 'react';
@@ -64,7 +65,7 @@ function SuggestMemory({ employeeId, projectId, reload }: { employeeId: string; 
           <textarea rows={4} maxLength={500} disabled={busy} value={text} onChange={e => setText(e.target.value)}
             placeholder="写一条能在后续工作中复用的约定" />
         </label>
-        <p className="tip">提交后仅在项目内待确认。确认生效后，项目可在后续任务中使用这条约定，并按项目配置同步到记忆库。</p>
+        <p className="tip">提交后先由项目负责人确认。确认后，新任务可以参考这条约定，并按项目设置同步到记忆库。</p>
         {error && <p role="alert">{error}</p>}
         <div className="acts">
           <button type="button" className="btn" disabled={busy} onClick={() => setOpen(false)}>取消</button>
@@ -107,13 +108,12 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
     {records.length > 0 ? <div className="feed2">
       {records.map(item => <article key={item.memoryId} className={item.state === 'active' && item.useCount ? 'fi memory-used' : 'fi'}>
         <div className="fi-h">{item.state === 'active' ? <span className="chip ok">已生效</span> : <span className="chip warn">待确认</span>}
-          <span className="t">{item.selectedRootCount === undefined ? `历史选入 ${item.useCount} 次` :
-            item.selectedRootCount ? `近 30 天选入 ${item.selectedRootCount} 个主工作项` : '近 30 天未选入'}</span></div>
+          <span className="t">{lessonCount(item.selectedRootCount ?? item.useCount, item.selectedRootCount === undefined ? undefined : 30)}</span></div>
         {item.conflict ? <MemoryConflict projectId={projectId} memoryId={item.memoryId} version={item.version} conflict={item.conflict}
           disabled={page.loading} notify={scope?.notify} onChanged={() => { reload(); refreshStats(); }} /> : <div className="fi-b">{item.summary && <TaskText text={item.summary}/>}</div>}
         <div className="fi-s">
           {item.sourceTaskPublicNumber && <span>来源 {item.sourceTaskPublicNumber}</span>}
-          {item.lastUsedTaskPublicNumber && <span>最近选入 {item.lastUsedTaskPublicNumber}</span>}
+          {item.lastUsedTaskPublicNumber && <span>最近提供给 {item.lastUsedTaskPublicNumber}</span>}
           {item.taskId && item.taskPublicNumber && <a href={replayLink(item.taskId)}>回放 {item.taskPublicNumber}</a>}
           {!item.conflict && (item.canConfirm || item.canForget) && (item.state === 'active' || item.state === 'proposed') &&
             <MemoryReview employeeId={employeeId} projectId={projectId} memoryId={item.memoryId} version={item.version}
@@ -124,7 +124,7 @@ function MemoryList({ employeeId, projectId, refreshStats }: { employeeId: strin
     {page.nextBefore && <button type="button" className="btn sm" disabled={page.loading} onClick={() => {
       setPage({ ...page, loading: true }); load({ before: page });
     }}>{page.loading ? '正在读取…' : '查看更早的记忆'}</button>}
-    <div className="tip">待确认的建议不会带入新任务。选入次数按本项目、本员工和当前修订统计，不能证明经验已被采纳。</div>
+    <div className="tip">确认后，新任务才能参考。这里只统计这名员工在当前项目里的主任务。附带经验不代表员工实际采用过。</div>
   </>;
 }
 
@@ -133,7 +133,7 @@ type LocalGroup = { title: string; windowDays: number | undefined; memories: Mem
 function lastUsed(at: string | null) {
   const minutes = at ? Math.floor((Date.now() - Date.parse(at)) / 60_000) : NaN;
   if (!Number.isFinite(minutes)) return '';
-  return minutes < 60 ? '最近 1 小时内选入' : minutes < 1440 ? `最近 ${Math.floor(minutes / 60)} 小时前选入` : `最近 ${Math.floor(minutes / 1440)} 天前选入`;
+  return minutes < 60 ? '最近一次在 1 小时内' : minutes < 1440 ? `最近一次在 ${Math.floor(minutes / 60)} 小时前` : `最近一次在 ${Math.floor(minutes / 1440)} 天前`;
 }
 
 /** 本机模式按员工、项目和修订统计选入记录，不使用企业审阅接口。 */
@@ -169,8 +169,7 @@ function LocalMemories({ employee, assigned }: { employee: V3Employee; assigned:
       <div className="grp-t">{group.title} <span>{group.memories.length}</span></div>
       <div className="feed2">{group.memories.map(memory => <article key={memory.id} className={memory.useCount ? 'fi memory-used' : 'fi'}>
         <div className="fi-h">{memory.state === 'active' ? <span className="chip ok">已生效</span> : <span className="chip warn">待确认</span>}
-          <span className="t">{group.windowDays === undefined ? `历史累计选入 ${memory.useCount} 次` :
-            `近 ${group.windowDays} 天选入 ${memory.useCount} 个主工作项`}</span></div>
+          <span className="t">{lessonCount(memory.useCount, group.windowDays)}</span></div>
         <div className="fi-b"><TaskText text={memory.text}/></div>
         <div className="fi-s">
           <span>版本 {memory.revision}</span>
@@ -181,6 +180,6 @@ function LocalMemories({ employee, assigned }: { employee: V3Employee; assigned:
     </div>)}
     {!total && <div className="empty">还没有经验。验收任务后，员工会提出可以记下的约定，经你确认后生效。</div>}
     <div className="tip">待确认的建议不会带入新任务。{groups.some(group => group.windowDays === undefined)
-      ? '历史累计可能包含其他员工和旧修订。' : '选入记录按本员工和当前修订统计，无法证明是否采纳。'}</div>
+      ? '历史次数可能包括其他员工和旧版经验。' : '只统计这版经验。附带经验不代表员工实际采用过。'}</div>
   </section>;
 }

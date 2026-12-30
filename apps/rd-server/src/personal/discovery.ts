@@ -12,7 +12,7 @@ const instructions = [
   '区分提议和明确承诺交付的建议。发言人先汇报进展再承诺后续交付时，将进展按 claim 核实，另用含发言人和交付动作的完整原句记录 commitment 或 waiting。缺少版本、渠道等细节不改变已明确的归属。答复草稿优先问影响下一步的关键信息。',
   '保留最新有效决定。已取消事项不再催办，其他人的撤回、取消聚餐等无关决定不能作为本人撤回。冲突时说明新旧说法，提示核对版本、范围和时间，不臆断结论。',
   '区分已合并、已部署与验收通过。指标需核对人群、周期、分子分母和因果证据。与目标有关不代表已达标。调研要列出可比较的维度、来源和交付物。不要声称已查资料、完成验证或变更 OKR。',
-  '合并重复事项，无依据时 findings 与 checklist 可以为空。replyDraft 是可直接使用的提问或答复草稿，不代替本人作出新承诺。',
+  '合并重复事项，无依据时 findings 与 checklist 可以为空。replyDraft 是本人能直接发给同事的短消息。先写决定或待核实的具体问题，再写原因，通常一两句。不复述整个会议，不代替本人作出新承诺。',
 ].join('\n');
 
 const cancelled = /取消|作废|撤回|撤销|暂停|暂缓|不用再|不再|先不|先别|不需要|无需/u;
@@ -181,14 +181,14 @@ function simulatedDiscovery(source: PersonalSource, turns: Turn[]): PersonalDisc
   }
   const first = findings.find(f => f.kind === 'withdrawal' || f.kind === 'conflict' || f.kind === 'claim') ?? findings[0];
   const checklist = [...new Set(findings.map(f => f.next))].slice(0, 8);
-  const request = first?.kind === 'withdrawal' ? '之前的安排有变，是否先暂停这件事？'
-    : first?.source === 'previous' ? '这个条件是否仍然适用？能否提供对应版本的复测记录和实际结果？'
-    : first && metric.test(first.quote) ? '统计覆盖哪些人、哪个周期？方便提供分子、分母和对照数据吗？'
+  const request = first?.kind === 'withdrawal' ? '原来的安排变了，这件事先暂停吗？'
+    : first?.source === 'previous' ? '这个条件还适用吗？请发一下对应版本的复测结果。'
+    : first && metric.test(first.quote) ? '这个数字算了哪些人、哪段时间？能发一下具体人数和对照数据吗？'
     : first && release.test(first.quote) ? '能否补充对应版本、实际发布环境和复测记录？'
-    : first?.kind === 'research' ? '需要优先比较哪些方案？建议对比适用场景、使用限制和成本。'
-    : '还需要确认哪些交付内容、负责人和期限？';
+    : first?.kind === 'research' ? '先比哪几个方案？我建议看能用在哪、有什么限制、要花多少钱。'
+    : '这件事谁来做，什么时候交，交什么？';
   return {
-    summary: first ? '本次优先核对“' + short(first.quote, 140) + '”。' + first.issue : '当前摘录未识别出明确的待核实事项或承诺。',
+    summary: first ? '先确认这件事“' + short(first.quote, 140) + '”。' + first.issue : '这段话里没找到需要核实的事或明确的承诺。',
     findings, checklist,
     replyDraft: (first ? '关于“' + short(first.quote, 140) + '”，' : '') + request,
   };

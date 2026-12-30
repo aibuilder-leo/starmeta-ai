@@ -45,6 +45,7 @@ it('uses the current delivery only, keeps the mandate across restart, and does n
     const first = PersonalItem.parse(created.json());
     expect(first.discovery.findings.map(f => f.kind)).toEqual(expect.arrayContaining(['claim', 'commitment', 'research']));
     expect(first.evidence?.retestDraft).toContain('同一文件重复导入');
+    expect(first.evidence?.replyDraft).toBe('W-317 第 1 版还没验收。「同一文件重复导入」还没验证，请先核对这一项。');
     expect(first.state).toBe('once');
     expect((await post({ ...sample, task })).json().id).toBe(first.id);
     expect((await post({ ...sample, title: 'other', task })).statusCode).toBe(409);
@@ -63,6 +64,8 @@ it('uses the current delivery only, keeps the mandate across restart, and does n
     await server.scheduler.tick(minutes(32));
     const changed = (await read())[0]!;
     expect(changed.notice).toContain('版本');
+    expect(changed.notice).not.toContain('已交付');
+    expect(changed.evidence?.replyDraft).not.toContain('同一文件重复导入');
     expect(changed.evidence?.deliveryVersion).toBe(2);
     expect(changed.evidence?.checks).toEqual([]);
     expect((await server.app.inject({ url: root + '/unread', headers })).json().unread).toBe(1);

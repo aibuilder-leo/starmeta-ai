@@ -41,7 +41,7 @@ test('首次调整就能选新评审，刷新仅更新可选员工且不会提�
   paused = true;
   await button('刷新名单').click();
   await expect(button('确认分工')).toBeDisabled();
-  await expect(panel.getByText(/暂无其他在线员工/)).toBeVisible();
+  await expect(panel.getByText(/还没人能复核/)).toBeVisible();
   paused = false;
   await button('刷新名单').click();
   await expect(button('确认分工')).toBeEnabled();

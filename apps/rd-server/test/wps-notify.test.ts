@@ -80,7 +80,7 @@ describe('WPS pilot notifications', () => {
     channel.poll();
     await worker.tick(new Date());
     await worker.tick(new Date());
-    expect(messages).toEqual([{ user: 'bob', summary: 'T-1 有操作待你审批', path: '/#/v3/w/T-1' }]);
+    expect(messages).toEqual([{ user: 'bob', summary: 'T-1 请审批这项操作', path: '/#/v3/w/T-1' }]);
     expect(rows()).toMatchObject([{ state: 'sent', external_ref: 'm-1' }]);
     expect(JSON.stringify(rows())).not.toContain('private');
   });

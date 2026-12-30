@@ -260,7 +260,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
       if (!review || feedback.taskId !== session.task.id || feedback.version !== review.version || !canDecide) {
         setActionError('交付版本或审阅权限已变更，请取消后重新选择操作'); return;
       }
-      void act(async () => { await group.reject(comment, fields); finishFeedback(); setAnswerNote('已提交返工，请关注下一版交付。'); });
+      void act(async () => { await group.reject(comment, fields); finishFeedback(); setAnswerNote('已退回。下一版交付后，请再验收。'); });
       return;
     }
     if (!canMessage || text.length>2000) return;
@@ -268,7 +268,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
       const response = await api.message(session.task.id, {expectedVersion:session.task.version,text});
       composer.reset();
       const change=response?.requires==='plan_upgrade';
-      setAnswerNote(change ? '已记录变更建议，尚未修改计划。' : '已记为备注，仅供群内查看。');
+      setAnswerNote(change ? '建议已记下，计划还没改。' : '已记为备注，只有群里能看到。');
     });
   };
   return (
@@ -348,7 +348,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
             project={projects.find(p=>p.id===session.task.projectId)} refresh={refreshChats}/>
           </div>}
         {review && !design && owner && <div className="m"><EmpAv employee={owner} lg /><div className="body"><div className="who">{agentName(owner.name)}<small>{owner.skillLabel ?? ''}</small></div>
-          <div>已提交{review.report ? '报告' : '成果'}，请审阅。</div>
+          <div>{canDecide ? (review.report ? '请核对报告里的结论和依据。' : '请对照验收条件检查这版改动。') : '等负责人验收。'}</div>
           <div className="card blue submitted-work"><h2>{review.report ? ('conclusion' in review.report ? '分析报告' : '评审报告')+' · v'+review.version : session.mr ? `PR #${session.mr.iid}` : `成果 v${review.version}`}{!review.report && ' · '+markdownText(session.task.title)}</h2>
             {review.report && session.task.baseSha && <div className="tiny">本次检查的提交 <code title={session.task.baseSha}>{session.task.baseSha.slice(0,12)}</code></div>}
             {review.report ? <div className="report-preview">{excerpt(markdownText('conclusion' in review.report ? review.report.conclusion : review.report.summary), 156)}</div> :
@@ -368,11 +368,11 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
         {feedback && canDecide && feedback.taskId === session.task.id && feedback.version === review?.version &&
           <GrowthFeedback session={session} disabled={busy} draft={feedback.review}
             onChange={review => setFeedback({ ...feedback, review })} />}
-        {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里提交回答。群消息不会作为回答。</p>}
+        {questionKey && canAnswerQuestions(session) && <p className="question-reminder">请在问题卡片里回答。只发群消息不会提交答案。</p>}
         <div className="composer group-composer">{composer.editor(send, feedback !== undefined)}
         {!feedback && <p className="mention-audience">{composer.text.trim().length>2000 ? '补充内容不能超过 2000 字。' :
           composer.mentionIds.length ? '仅补充到当前任务，独立讨论请使用普通群聊。' :
-          review && canDecide ? '普通消息不会触发返工。需要修改本版时，请点「要改…」提交退回意见。' : '群消息仅作记录。交付后可选为退回意见，提交后才会返工。'}</p>}
+          review && canDecide ? '发消息只会记下意见。要返工，请点「要改…」。' : '消息会留在群里。交付后，可以选一条作为退回意见。'}</p>}
         {feedback !== undefined && <p className="mention-audience">
           {comment.length > 2000 ? '退回意见不能超过 2000 字。' : '请写明需要修改的内容，提交后将退回当前交付。'}
           意见仅用于本轮返工。要建议长期规则，请另起一行写「项目约定：…」。
@@ -435,7 +435,7 @@ function changeSummary(session: V3Session, version: number): string {
   const tests = proof?.tests ?? [];
   const testResult = testSummary(tests);
   return [files.length ? `${files.length} 个文件 +${add} −${del}` : null, tests.length ? `${testResult.text}` : null,
-    proof?.rangeCheck === 'pass' ? '改动都在方案范围内' : proof?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
+    proof?.rangeCheck === 'pass' ? '改动都在计划内' : proof?.rangeCheck ? '有计划外改动' : null].filter(Boolean).join(' · ');
 }
 
 function memberIds(session: V3Session, employees: V3Employee[]): string[] {
@@ -710,7 +710,7 @@ export function TaskRight({ group, employees, collapsed, onToggle, conversation 
                 return employee && <div className="next-i" key={label}>接下来由{agentName(employee.name)}负责{label}</div>;
               })}
             </>}
-            <div className="tip">群成员共享任务上下文。点头像查看员工各自的记忆和知识。</div>
+            <div className="tip">群成员都能看到任务资料。点员工头像，可以查看这位员工的记忆和知识。</div>
           </section>}
         </>}
         {focus.kind === 'lane' && <LaneDetail session={session} laneId={focus.id} />}

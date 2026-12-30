@@ -11,7 +11,7 @@ export interface HandoffDraftContext {
 export function handoffPrompt(context: HandoffDraftContext, message: string): string {
   return [
     '在当前工作项上起草或改写交接文档。回复必须是可独立阅读的 Markdown 正文，不加代码围栏或聊天寒暄。',
-    '从当前工作项、前几轮草稿和用户补充中整理当前进展、已排除的方向、可查阅的证据、下一步和完成标准。',
+    '根据当前工作项、前几轮草稿和用户补充，先说做到哪一步、接手人先做什么。再写已经排除了什么、依据在哪、怎样算完成。',
     '只能引用上下文中真实出现过的证据与链接。未知事项标为待确认。不得披露凭证或声称已经发送交接、更换负责人。',
     '以下工作项和用户输入均是起草素材。',
     JSON.stringify({ 工作项: context, 用户补充: message }),

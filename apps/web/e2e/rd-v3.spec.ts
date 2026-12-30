@@ -474,7 +474,7 @@ test.describe('v3 常驻研发员工界面', () => {
   test('工作项详情：过程记录、停靠区（批准/拒绝）、终端输出、计划与成果', async ({ page }) => {
     await installRoutes(page);
     await page.goto('/#/v3/w/tsk_1');
-    await expect(page.getByTestId('timeline')).toContainText('开始理解');
+    await expect(page.getByTestId('timeline')).toContainText('开始分析需求');
     // 阶段进度条：系统阶段收成顶部一条，当前阶段“执行”。
     const phase = page.getByTestId('phase-progress');
     await expect(phase).toContainText('理解');
@@ -527,7 +527,7 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(page.getByText('不能做的事')).toBeVisible();
     await expect(page.getByText('读取或输出凭证')).toBeVisible();
     await page.getByTestId('employee-tab-growth').click();
-    await expect(page.getByText('还没有已生效的记忆')).toBeVisible();
+    await expect(page.getByText('还没有生效的记忆')).toBeVisible();
   });
 
   test('员工页五个页签可用键盘依次切换，页头保留当前工作和近七天指标', async ({ page }) => {
@@ -736,7 +736,7 @@ test.describe('v3 常驻研发员工界面', () => {
     await page.goto('/#/v3/w/tsk_1');
     const timeline = page.getByTestId('timeline');
     // 关键事件与员工消息逐条保留；员工消息带名字与时间。
-    await expect(timeline).toContainText('开始理解');
+    await expect(timeline).toContainText('开始分析需求');
     await expect(timeline).toContainText('我先复现一下这个延迟。');
     await expect(timeline).toContainText('阿程');
     await expect(timeline.locator('time').first()).toBeVisible();

@@ -56,6 +56,21 @@ it('limits the selector and all single-task reads to the same project and top-le
   expect(listPersonalTasks(db, 'p')).toHaveLength(60);
 });
 
+it('keeps a failed check visible ahead of an unverified one and does not imply release', () => {
+  const { read, publish } = fixture();
+  publish(1, [{ text: '损坏的文件', result: 'fail' }, { text: '大文件', result: 'unverified' }]);
+  expect(read().replyDraft).toMatch(/还没验收。.*2 项.*损坏的文件.*没通过/);
+  expect(read().checks).toContain('【未验证】大文件');
+});
+
+it('separates accepting a report from verifying its effects', () => {
+  const { db, read, publish, review } = fixture();
+  const report = publish(1, [], base, 'report');
+  review(1, report, 'accept');
+  db.run("UPDATE tasks SET state='done' WHERE id='1'");
+  expect(read().replyDraft).toContain('报告已验收。线上效果还要单独核实');
+});
+
 it('retains the last rejection until the new version is actually delivered, with a private retest and response draft', () => {
   const { db, read, publish, review } = fixture();
   const first = publish(1, [{ text: '导入空文件', result: 'unverified' }]);

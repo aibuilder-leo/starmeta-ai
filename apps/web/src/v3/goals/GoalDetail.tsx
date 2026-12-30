@@ -69,7 +69,7 @@ function Recheck({g,send,busy}:Pick<Props,'g'|'send'|'busy'>) {
       g.simulated||work?.state==='simulated'?<small>模拟结果，尚无实际自检证据。</small>:
       work?.recheckCommands?.length?<p>第 {work.delivery} 版 · <code>{work.commit?.slice(0,12)}</code> · 对应测试已通过 · {work.recheckCommands.join('、')}</p>:
       work?.kind==='analysis'?<small>只读分析不运行测试，请在报告中核对这条条件。</small>:
-      <small>{work?.delivery?'本版未找到对应的通过测试，仍需核实。':'交付后将核对这条条件对应的测试。'}</small>}
+      <small>{work?.delivery?'还没找到能证明这一项通过的测试结果。':'交付后将核对这条条件对应的测试。'}</small>}
   </div>;
 }
 
@@ -109,7 +109,7 @@ function Measure({g,send,busy}:Pick<Props,'g'|'send'|'busy'>) {
   return <section><h2>业务指标 · {m.label}</h2>
     <p>基线 {m.baseline} {m.unit} · 目标 {m.direction==='lte'?'≤':'≥'} {m.target} {m.unit}</p>
     {g.measurement ? <p>负责人登记 {g.measurement.value} {m.unit} · {goalMetricMet(m,g.measurement.value)?'已达标':'未达标'} · {time(g.measurement.at)}<br/>{g.measurement.source}</p>:
-      <p className="goal-muted">暂无本版观测，实际效果尚未核实。</p>}
+      <p className="goal-muted">还没有这版的实际数据，暂时看不出效果。</p>}
     {canRecord&&<form className="goal-form" onSubmit={submit}>
       <fieldset disabled={busy}><div className="goal-grid"><label>实测值<input type="number" required name="value" step="any"/></label>
         <label>来源与统计周期<input name="source" required maxLength={400} placeholder="如本周客服工单统计"/></label></div>
@@ -205,7 +205,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
       {draft&&<p className="goal-muted">确认后将自动按顺序推进，项目成员可按权限查看派发的任务。{b.mode==='delivery'?'只交付差异，不推送。':''}高风险操作及验收仍需人工处理。</p>}
       {confirm&&<div className="goal-note">
         <p>{confirm==='stop'?'结束后不再跟进，已派任务和原有项目授权保留。':
-          '请核实本版证据与目标一致。验收后将生成复盘，授权期内继续检查变化。'}</p>
+          '请对照目标验收这版结果。验收后，SkyCoder 会复盘，并在授权期内继续跟进。'}</p>
         <div className="goal-row"><button className="goal-primary" disabled={busy} onClick={()=>void act(confirm)}>
           {confirm==='accept'?'确认验收并复盘':'确认结束'}</button><button onClick={()=>setConfirm(undefined)}>取消</button></div>
       </div>}
@@ -221,7 +221,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
       {!!g.plan.lessons.length&&(!g.plan.recheck||g.plan.lessons.length>1)&&<details>
         <summary>参考了 {g.plan.lessons.length} 条已确认经验</summary>{g.plan.lessons.map((text,i)=><p key={i}>{text}</p>)}</details>}
       {editing&&draft?<PlanEditor g={g} busy={busy} send={send} canAnalyze={canAnalyze} cancel={()=>edit(false)}/>:<WorkList g={g} shell={shell}/>}
-      {!g.work.length&&<p className="goal-muted">等待匹配问题。没有可核实的问题时，目标不会自动达标。</p>}
+      {!g.work.length&&<p className="goal-muted">还没找到符合条件的问题。没有实际结果，目标就不会自动算作达标。</p>}
     </section>
     <Measure g={g} send={send} busy={busy}/>
     {g.review&&<section><h2>目标复盘</h2><p>{g.review.summary}</p>
@@ -233,7 +233,7 @@ export function GoalDetail({g,busy,send,shell,canAnalyze}:Props) {
         {(state==='achieved'||(state==='rechecking'&&g.review.learnedAt))&&<div className="goal-row">
           {g.review.learnedAt?<button disabled={busy} onClick={()=>void act('forget')}>停止复用</button>:
             <button disabled={busy||!lesson.trim()} onClick={()=>void send({action:'learn',...version(g),lesson})}>确认经验</button>}
-          <small>经验仅用于本人在同项目由同一岗位执行的同类目标。个人主动探索可参考核验数量、重开次数和指标达标情况，不读取目标原文或观测来源。</small>
+          <small>只有你在同一项目、同一岗位跟进同类目标时，才会参考这条经验。主动探索只能看核验数量、重开次数和是否达标，看不到目标原文和数据来源。</small>
         </div>}</div></section>}
     <section><h2>跟进记录</h2>
       <ol className="goal-timeline">{g.events.map((e,i)=><li key={e.at+i} data-tone={e.kind}>

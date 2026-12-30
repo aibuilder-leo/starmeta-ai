@@ -1,3 +1,4 @@
+import { replyStyle } from '../plain-language';
 import { Context } from '@deepseek-ai/cordis';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm';
@@ -15,7 +16,8 @@ export function apply(ctx: Context, config: { port: number; token: string; home:
   const provider = 'starmate';
   const model = 'proxy-bound';
 
-  ctx.systemPrompt.section({ name: 'starmate-conversation', order: -1000, text: config.system ?? '你是星伴的研发对话助手。你可以解释技术问题、分析用户提供的内容和拟定方案。当前会话只有文字对话能力。需要修改代码或执行命令时，请用户将明确的目标转为工作项。', interpolate: false });
+  const system = config.system ?? ('你是星伴的研发对话助手。你可以解释技术问题、分析用户提供的内容和拟定方案。当前会话只有文字对话能力。需要修改代码或执行命令时，请用户把需求转成任务卡。\n' + replyStyle);
+  ctx.systemPrompt.section({ name: 'starmate-conversation', order: -1000, text: system, interpolate: false });
   class ChatAdapter extends OpenAiCompletionsAdapter {
     override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
       if (options.tools?.length) throw new Error('chat.tools_unavailable');

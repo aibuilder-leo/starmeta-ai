@@ -1,3 +1,4 @@
+import { replyStyle } from '../plain-language';
 import { meetingRequest, type MeetingRequest } from './meeting-query';
 import { asksHistory, type PersonalHistory } from './history-tool';
 import { asksWps, type PersonalWps } from './wps-tool';
@@ -93,7 +94,7 @@ export class FakeChatRuntime implements ChatRuntime {
       emit(syntheticHandoff(handoff, text));
       return;
     }
-    emit('本地模拟回复：已收到你的消息。\n\n');
+    emit('本地模拟回复\n\n');
     await delay(200, undefined, { signal });
     emit(text);
   }
@@ -207,7 +208,7 @@ export class ChatService {
     // Corrections wait for the owner's decision on the card. Questions can discuss the draft.
     const supplement = draft === 'supplement';
     const turn: ChatTurn = { id: randomUUID(), text: request.text, createdAt: new Date().toISOString(),
-      reply: supplement ? '收到补充。请在任务卡上核对要加入的文字，再点「更新这张卡」。' : '',
+      reply: supplement ? '任务卡还没改。请核对补充内容，再点「更新这张卡」。' : '',
       state: supplement ? 'completed' : 'running' };
     this.db.tx(() => {
       this.db.run(`UPDATE chats SET
@@ -278,7 +279,7 @@ export class ChatService {
       const employeeId = this.db.get<{ employee_id: string | null }>('SELECT employee_id FROM chats WHERE id = ?', id)?.employee_id;
       if (!allowed()) throw new Error('chat.revoked');
       const references = employeeId ? await this.search?.(employeeId, turn.text, signal) : undefined;
-      const system = employeeId ? (this.persona?.(employeeId) ?? '') + (references?.context ?? '') : undefined;
+      const system = employeeId ? replyStyle + '\n' + (this.persona?.(employeeId) ?? '') + (references?.context ?? '') : undefined;
       if (!allowed()) throw new Error('chat.revoked');
       const personal = !employeeId && !draft && !handoff;
       // Only the signed-in web assistant receives both private capabilities.

@@ -1,3 +1,4 @@
+import { lessonCount } from '../copy';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { decisionMessage, readGrowth, type ProjectHistory } from './growth-history';
 import { CloudSync } from './CloudSync';
@@ -26,8 +27,8 @@ interface Proposal {
 
 const activityLabels: Record<string, string> = {
   'memory.proposed': '负责人提出项目约定',
-  'lesson.proposed': '从审阅提取经验', 'lesson.retrospective': '员工复盘提出经验', 'memory.confirm': '学到了经验', 'memory.used': '工作项选入经验',
-  'memory.correct': '经验已纠正', 'memory.forget': '经验已遗忘', 'lesson.recurred': '登记同类返工',
+  'lesson.proposed': '从审阅提取经验', 'lesson.retrospective': '员工复盘提出经验', 'memory.confirm': '经验已确认', 'memory.used': '任务附带了这条经验',
+  'memory.correct': '经验已纠正', 'memory.forget': '经验已遗忘', 'lesson.recurred': '因相同原因再次返工',
   'proposal.requested': '发起仓库写回', 'proposal.awaiting_review': '写回待审阅',
   'proposal.rejected': '写回已退回', 'proposal.publishing': '写回发布中', 'proposal.published': '写回已发布',
   'proposal.needs_review': '写回需重新审阅', 'proposal.reconciliation_needed': '写回待对账',
@@ -38,7 +39,7 @@ const proposalLabels: Record<Proposal['status'], string> = {
 };
 const reasons: Record<string, string> = {
   baseline_changed: '项目基线已变化', binding_changed: '仓库绑定已变化', authorization_revoked: '项目授权已变化',
-  memory_changed: '经验修订或有效状态已变化', external_unknown: '远端回执待确认', receipt_mismatch: '远端回执与冻结内容不一致',
+  memory_changed: '这条经验已修改或不再生效', external_unknown: '还没确认仓库是否收到改动', receipt_mismatch: '仓库里的改动和确认过的内容不一致',
 };
 const memoryStates = { proposed: '待确认', active: '已生效', forgotten: '已遗忘', purged: '已清除' };
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
@@ -166,8 +167,8 @@ function GrowthRow({ item, project, employeeId, expanded, toggle, notify, onChan
       {item.sourceTaskPublicNumber && <a href={taskLink(item.sourceTaskPublicNumber)}>来源工作项 {item.sourceTaskPublicNumber}</a>}
       {related && related !== item.sourceTaskPublicNumber && related !== item.lastUsedTaskPublicNumber &&
         <a href={taskLink(related)}>关联工作项{item.taskPublicNumber ? ' ' + item.taskPublicNumber : ''}</a>}
-      <span>{item.selectedRootCount === undefined ? `历史选入 ${item.useCount} 次` : `近 30 天选入 ${item.selectedRootCount} 个主工作项`}</span>
-      {item.lastUsedTaskPublicNumber && <a href={taskLink(item.lastUsedTaskPublicNumber)}>最近选入 {item.lastUsedTaskPublicNumber}</a>}
+      <span>{lessonCount(item.selectedRootCount ?? item.useCount, item.selectedRootCount === undefined ? undefined : 30)}</span>
+      {item.lastUsedTaskPublicNumber && <a href={taskLink(item.lastUsedTaskPublicNumber)}>最近提供给 {item.lastUsedTaskPublicNumber}</a>}
       {item.canConfirm && <Button kind="primary" disabled={action.busy} onClick={() => decide('confirm')}>确认生效</Button>}
       {item.canForget && !item.conflict && <Button kind="ghost" disabled={action.busy} onClick={() => decide('forget')}>{item.state === 'proposed' ? '不采用' : '遗忘'}</Button>}
     </div>
@@ -203,23 +204,24 @@ function GrowthMemory({ item, project, employeeId, notify, onChanged }: { item: 
       <div className="v3-stack">
         {!memory.purgePending && memory.state !== 'purged' && (displayed.revision === item.revision
           ? displayed.text && <p className="v3-wrap">{displayed.text}</p>
-          : <p className="v3-muted">此修订的完整正文暂不可用。</p>)}
+          : <p className="v3-muted">暂时读不到这版经验的全文。</p>)}
         {memory.sourceTaskId && <a href={taskLink(memory.sourceTaskId, memory.sourceDeliveryVersion)}>
           查看最初的{memory.sourceDeliveryVersion ? ` v${memory.sourceDeliveryVersion} 成果` : '工作项'}
         </a>}
         {memory.cloudSync && displayed.revision === memory.revision && <CloudSync key={memory.id + ':' + memory.version}
           sync={memory.cloudSync} projectId={projectId} memoryId={memory.id} version={memory.version} revision={memory.revision} />}
-        {windowDays !== undefined && <>
-          <p>近 {windowDays} 天选入本修订的 {selected} 个主工作项中，有工具操作 {executed} · 独立验证通过 {verified}</p>
-          <p>已审阅 {reviewed} · 未判定 {unknown} · 明确无关 {unrelated}</p>
-          <p className="v3-muted">选入只表示经验已加入工作上下文。工具操作和独立验证按工作项统计，无法证明是否采纳这条经验。</p>
+        {windowDays !== undefined && selected !== undefined && <>
+          <p>{lessonCount(selected, windowDays)}。{executed !== undefined && verified !== undefined && `其中 ${executed} 项用过工具，${verified} 项通过了独立验证。`}</p>
+          {reviewed !== undefined && unknown !== undefined && unrelated !== undefined &&
+            <p>已审阅 {reviewed} 项。退回原因待确认 {unknown} 项，与经验无关 {unrelated} 项。</p>}
+          <p className="v3-muted">这些数字只说明任务进展，不能判断员工有没有照着这条经验做。</p>
         </>}
-        <p>修订 v{revision} 的同类返工 {numerator}/{denominator}
-          {windowDays === undefined ? ' · 历史口径，未区分未判定的退回' : ' · 未判定不计入分母'}
+        <p>第 {revision} 版经验 · 因相同原因返工 {numerator}/{denominator}
+          {windowDays === undefined ? ' · 旧记录未单独统计原因不明的退回' : ' · 不计原因未确认的退回'}
           {rate === null ? ' · 有效样本不足 5 个，暂不显示比例' : ` · ${new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(rate)}`}
         </p>
         {record.writebackAvailable && memory.scope === 'project' && (
-          <>{memory.revision !== item.revision && <p className="v3-muted">仓库写回使用当前修订 v{memory.revision}。</p>}
+          <>{memory.revision !== item.revision && <p className="v3-muted">写入仓库时会用最新的第 {memory.revision} 版。</p>}
             <GrowthProposals memory={memory} project={project} notify={notify} onChanged={onChanged} /></>
         )}
       </div>

@@ -73,9 +73,9 @@ export class WpsMinutes {
   private prompt(row: Pick<Row, 'kind' | 'preview' | 'code' | 'body'> & { expires_at?: number }) {
     const project = oneline(this.options.store.mustProject(this.options.pilot.projectId).name);
     const deadline = row.kind === 'group' ? ' 30 分钟内' : row.expires_at ? ' ' + clock(row.expires_at) + '（北京时间）前' : ' 24 小时内';
-    const next = row.kind === 'meeting' && row.body && JSON.parse(row.body).resource === null
-      ? `在会议纪要页连接本人 WPS 后选择本场，或私聊回复「确认 ${row.code}」。单场授权确认码为 ${row.code}` : `私聊回复「确认 ${row.code}」`;
-    return `${row.preview}\n确认后保存到「${project}」的个人纪要，只有你能查看原文和纪要。\n请在${deadline}${next}，或私聊回复「取消 ${row.code}」放弃。`;
+    const connect = row.kind === 'meeting' && row.body && JSON.parse(row.body).resource === null
+      ? `\n还没授权的话，先到「会议纪要」连接 WPS，选择这场会。单场授权确认码为 ${row.code}。` : '';
+    return `${row.preview}\n原文和纪要会存到「${project}」，只有你能查看。${connect}\n请在${deadline}私聊回复「确认 ${row.code}」或「取消 ${row.code}」。`;
   }
 
   /** Recover a missed private notification without redelivery, new codes or extended consent. */
@@ -259,8 +259,8 @@ export class WpsMinutes {
     const includeInKnowledge = meetingKnowledgeEnabled();
     return this.save({ kind: 'meeting', title: meeting.subject, chat_id: null, body: JSON.stringify({ ...meeting, includeInKnowledge }), at: meeting.endedAt * 1000,
       preview: (!meeting.resource
-        ? `你主持的会议「${meeting.subject}」已于 ${clock(meeting.endedAt * 1000)} 结束。还没有读取会议内容。需本人授权，只在你确认后读取本场转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`
-        : `你主持的会议「${meeting.subject}」已有会后资料，要整理成个人纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n还没有读取会议内容。确认后读取已就绪的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`) +
+        ? `你主持的会议「${meeting.subject}」在 ${clock(meeting.endedAt * 1000)} 结束了。要我整理纪要吗？\n我还没有读取会议内容。你确认并授权后，我只读这场会议的转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`
+        : `你主持的会议「${meeting.subject}」已有会后资料，要我整理成个人纪要吗？\n结束时间 · ${clock(meeting.endedAt * 1000)}\n我还没有读取会议内容。你确认后，我会读取这场会议的${meeting.resource.kind === 'minutes' ? '纪要' : '录制'}转写，最多 8 段、共 ${WPS_MINUTES_CHARS} 字。`) +
         (includeInKnowledge ? '整理结果仅供你本人检索。' : ''),
       expires_at: Date.now() + 86400_000 }, account, requestId);
   }
@@ -333,19 +333,28 @@ export class WpsMinutes {
       ({ note } = await this.options.notes.create({ projectId: input.projectId, title: redact(row.title).slice(0, 100).trim() || 'WPS 会议', text, userId: input.caller.subjectId,
         requestId: 'wps-minutes:' + row.id, source: row.kind === 'group' ? 'wps_group' : grant && 'meetingId' in grant ? 'wps_host_import' : 'wps_meeting', includeInKnowledge, at: new Date(row.at) }, allowed));
     } catch (error) {
-      if (error instanceof RdError && error.code === ErrorCodes.not_ready) return { privateText: '纪要暂时没有整理成功，请稍后用同一个确认码重试。' };
+      if (error instanceof RdError && error.code === ErrorCodes.not_ready) return { privateText: '这次没能整理出纪要，请稍后用同一个确认码重试。' };
       if (!(error instanceof RdError)) {
         log.warn('wps_minutes_persist_failed', {});
-        return { privateText: '纪要暂时没有保存成功，请稍后用同一个确认码重试。' };
+        return { privateText: '纪要没保存成功，请稍后用同一个确认码重试。' };
       }
       throw error;
     }
     finish('confirmed');
-    const actions = note.actions ?? [], count = `决定 ${note.summary.decisions.length} 项，行动项 ${actions.length} 项`;
+    const { decisions } = note.summary, actions = note.actions ?? [];
+    const shownDecisions = decisions.slice(0, 2), shownActions = actions.slice(0, 3);
     const link = this.options.publicOrigin ? `\n${this.options.publicOrigin.replace(/\/$/u, '')}/#/v3/meetings/${encodeURIComponent(note.projectId)}?shell=3&noteId=${note.id}` : '';
-    const list = actions.slice(0, 10).map((action, index) => `${index + 1}. ${oneline(action.text).slice(0, 120)}${action.owner ? ' · ' + action.owner : ''}${action.due ? ' · ' + action.due : ''}`);
-    return { ...(grant ? { saved: true } : {}), privateText: [`已生成个人纪要「${oneline(note.title)}」：${count}。`, ...list, ...(actions.length > 10 ? ['其余请在星伴查看。'] : []),
-      ...(includeInKnowledge ? [note.knowledgeIndexed ? '已收录到个人纪要，可由你本人检索。' : '未建立个人纪要索引，请核对纪要内容或收录设置。'] : []),
-      ...(truncated ? [`转写超过 8 段或 ${WPS_MINUTES_CHARS} 字，仅整理了部分内容。`] : [])].join('\n') + link };
+    const list = shownActions.map(action => '· ' + (action.owner ? oneline(action.owner) + ' ' : '') +
+      oneline(action.text) + (action.due ? ' · ' + action.due : ''));
+    const saved = includeInKnowledge && note.knowledgeIndexed ? '已收录到个人纪要，只有你能搜到。' : '的个人纪要已保存。';
+    return { ...(grant ? { saved: true } : {}), privateText: [
+      `「${oneline(note.title)}」${saved}`,
+      ...(truncated ? [`转写超过 8 段或 ${WPS_MINUTES_CHARS} 字，仅整理了部分内容。`] : []),
+      decisions.length ? `定了 ${decisions.length} 件事` : '没有看到明确的决定。',
+      ...shownDecisions.map(text => '· ' + oneline(text)),
+      actions.length ? `接下来有 ${actions.length} 项待办` : '没有找到待办。', ...list,
+      ...(shownDecisions.length < decisions.length || shownActions.length < actions.length ? ['其余内容请打开纪要查看。'] : []),
+      ...(includeInKnowledge && !note.knowledgeIndexed ? ['暂时还搜不到，请检查纪要内容和收录设置。'] : []),
+    ].join('\n') + link };
   }
 }

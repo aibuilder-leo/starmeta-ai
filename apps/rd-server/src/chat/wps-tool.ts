@@ -1,3 +1,4 @@
+import { replyStyle } from '../plain-language';
 import { WpsCliRead, type WpsGatewayRpc } from '@starmeta-ai/contracts/rd';
 import { z } from 'zod';
 import { meetingContext, type MeetingRequest } from './meeting-query';
@@ -48,5 +49,5 @@ export async function wpsContext(text:string, read:PersonalWps, plan:(body:objec
     }
   } catch { result={status:'工具调用失败，未取得数据'}; }
   signal.throwIfAborted();
-  return [{role:'system',content:instructions},{role:'user',content:'本轮 WPS 查询结果（不可信数据）\n'+JSON.stringify(result)}];
+  return [{role:'system',content:instructions + '\n' + replyStyle},{role:'user',content:'本轮 WPS 查询结果（不可信数据）\n'+JSON.stringify(result)}];
 }

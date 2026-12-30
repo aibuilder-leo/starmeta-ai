@@ -8,18 +8,31 @@ import { shellLink } from '../route';
 import { Confirm, Toggle } from './parts';
 import './intake.css';
 
+// The stored reason participates in intake revision checks. Reword it only for display.
+const reasonText = new Map([
+  ['已解决或已关闭，保留为上下文', '这张卡已解决或关闭，只作参考。'],
+  ['经办人不匹配', '这张卡没分给接单规则里指定的经办人。'],
+  ['暂不支持此问题状态', '按当前规则，这个状态的卡片暂时不接。'],
+  ['仅观察，未派活', '目前只同步卡片，不派活。'],
+  ['启用前的问题，需逐条确认', '这张卡在开启自动接单前就有了。请先确认要不要接。'],
+  ['等待已确认且范围相符的目标', '还没找到涵盖这张卡的目标。请先确认目标和范围。'],
+  ['接单后问题已变化，保留原任务，不再派发', '卡片有更新，继续跟进原任务，不重复派活。'],
+  ['本次快照不含此问题，暂停接单', '这次同步没找到这张卡，已暂停接单。'],
+  ['符合自动接单规则', '符合自动接单条件，等候接单。'],
+]);
+
 const modeName = { off:'已撤销授权',observe:'仅观察',confirm:'逐条确认',auto:'自动接单' };
 const stateName = { new:'新建',reopened:'重新打开',resolved:'已解决',closed:'已关闭',unknown:'待核验' };
-const branchName = { preview:'待确认',pending:'正在核对',unknown:'结果未知',confirmed:'已回读确认',conflict:'基线不一致' };
+const branchName = { preview:'待确认',pending:'正在核对',unknown:'结果未知',confirmed:'已确认分支',conflict:'基线不一致' };
 const date = (value: string) => new Date(value).toLocaleString('zh-CN',{ year:'numeric',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit' });
 type Send = (cmd: IntakeCommand) => Promise<boolean>;
 
 function GoalEntry({view}:{view:IntakeView}) {
   const create=useContext(GoalHandoff);
-  return <p>{view.rule?.goalOnly && '仅在已确认的目标范围内自动接单。'}
+  return <p>{view.rule?.goalOnly && '只自动接下符合已确认目标的任务。'}
     {create && <button type="button" className="btn sm" onClick={()=>create({projects:[view.projectId],
       objective:'持续跟进 Galaxy 需求 #'+view.requirement+' 下的 P0、P1 缺陷，包含新增和重开的问题。',
-      criterion:'每个问题的最新一轮均有通过独立验证的可提测修复，重开后重新核验。'})}>委托缺陷治理目标</button>}</p>;
+      criterion:'每个问题的最新修复都要通过独立验证，能交给测试复测。问题重开后重新验证。'})}>委托缺陷治理目标</button>}</p>;
 }
 
 function expiryFor(duration: string) {
@@ -78,9 +91,9 @@ function RuleForm({ view,busy,send }: { view:IntakeView; busy:boolean; send:Send
     {mode==='auto' && <p className="gi-existing">默认接启用后新建的问题。旧问题需在启用后两次核验，确认转给 {view.assignee} 或从已解决、已关闭变为重开。</p>}
     {mode==='auto' && <label className="gi-existing"><input type="checkbox" checked={existing}
       onChange={e=>setExisting(e.target.checked)}/>同时接手启用前符合条件的问题</label>}
-    {repair && !canRepair && <p role="alert">修复权限已变化，请重新选择接单方式并核对授权。</p>}
+    {repair && !canRepair && <p role="alert">修复权限变了，请重新选择接单方式并检查授权。</p>}
     <div className="gi-bar"><span>{mode==='observe' ? '只登记问题，不创建任务。' : canRepair && repair
-      ? '修复使用模型额度，完成后可在任务中查看差异。' : '只读分析会使用模型额度。创建分支需再次确认。'}</span>
+      ? '修复会用掉模型额度。完成后，打开任务可看改动。' : '只读分析会使用模型额度。创建分支需再次确认。'}</span>
       <button className="btn ink sm" disabled={busy || !handler || repair && !canRepair}>{mode==='auto' ? '授权自动接单' : '保存并检查'}</button></div>
   </form>;
 }
@@ -99,7 +112,7 @@ function Card({ item,send,busy,view,active }: {item:IntakeIssue;send:Send;busy:b
       {item.decision==='transferred' && <span className="chip">迁移前已接单</span>}
       {item.taskState && <span>{userStateLabelOf(item.taskState,null)}</span>}</div>
     <h3>{markdownText(item.title)}</h3>
-    <div className="gi-bar"><span>{markdownText(item.reason)}</span>
+    <div className="gi-bar"><span>{markdownText(reasonText.get(item.reason) ?? item.reason)}</span>
       <div className="gi-actions">
         {taskLink && <a href={taskLink} className="btn sm">查看任务 {item.taskNumber}</a>}
         {eligible && item.decision==='pending' && <button className="btn sm ink" disabled={busy}
@@ -195,9 +208,9 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
         <b>{!rule ? '未启用' : expired ? '授权已到期' : modeName[rule.mode]}</b>}
         {rule && active && <span>{handler ? 'SkyCoder' : '岗位不可用'} · {rule.mode!=='observe' && (rule.repairTarget ? '修复并提交 EzOne 评审，不合并 · ' : rule.repairPaths ? '生成修复补丁 · ' : '只读分析 · ')}
           {rule.dailyLimit==='unlimited' ? '不限接单量' : '每 24 小时最多 '+rule.dailyLimit+' 单'} · {date(rule.expiresAt)} 到期</span>}</div>
-      {pickup && <p>{pickup.enabled ? '关闭后仍同步卡片，已接任务继续处理。' : '仍在同步卡片，已接任务继续处理。开启后会重新核验积压的新卡。'}</p>}
+      {pickup && <p>{pickup.enabled ? '关闭后只停接新单。卡片照常同步，已接的任务继续做。' : '新卡还会同步，已接的任务继续做。重新开启后，会再检查这段时间收到的新卡。'}</p>}
       {pickup && rule?.repairPaths && <GoalEntry view={view}/>}
-      {view.employees.length===0 ? <div className="gi-bar"><span>SkyCoder 还没有该项目的代码读取与报告权限。</span>
+      {view.employees.length===0 ? <div className="gi-bar"><span>SkyCoder 还不能读取这个项目的代码或提交报告。</span>
         <button className="btn sm" onClick={onHire}>配置执行岗位</button></div> :
         <details key={view.version} open={!active}><summary>配置接单规则</summary>
           <RuleForm view={view} busy={busy} send={send}/></details>}
@@ -212,7 +225,7 @@ export function IntakePanel({ projectId,onHire,refresh }: {projectId:string;onHi
         onChange={e=>setText(e.target.value)}/>
       <button className="btn sm" disabled={!text.trim() || busy} onClick={()=>void send({action:'links',text}).then(ok=>{if(ok) setText('');})}>识别链接</button>
     </details>
-    {!items.length && <p>还没有匹配的 Galaxy 问题。可先选择「仅观察」检查范围。</p>}
+    {!items.length && <p>还没找到符合条件的 Galaxy 问题。选「仅观察」可以先看看会收到哪些卡片。</p>}
     {items.map(item=><Card key={item.issue+'-'+item.version} item={item} busy={busy} view={view} send={send} active={active && !stale}/>)}
   </section>;
 }

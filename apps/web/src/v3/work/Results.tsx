@@ -107,7 +107,7 @@ export function Results({ session, codeHostKind, requestedDeliveryVersion, revie
 function VerificationBlock({ evidence, delivery }: { evidence: NonNullable<V3Session['evidence']>; delivery: DeliveryView }) {
   return <div className="v3-review-verify" data-testid="review-verification">
     <p className="v3-review-verify-head"><strong>验证</strong>{evidence.passed ? <Chip tone="ok">平台验证通过</Chip> : <Chip tone="err">平台验证未通过</Chip>}
-      {evidence.rangeCheck && <span className="v3-tiny">范围：{evidence.rangeCheck === 'pass' ? '全部改动在计划公示的路径内' : '有计划外改动'}</span>}</p>
+      {evidence.rangeCheck && <span className="v3-tiny">范围：{evidence.rangeCheck === 'pass' ? '所有改动都在计划列出的路径内' : '有计划外改动'}</span>}</p>
     {(evidence.tests ?? []).length > 0 && <ul className="v3-rows">{evidence.tests!.map((test) => <li key={test.commandId} className="v3-row">
       <span aria-hidden="true">{test.exitCode === 0 ? '✓' : '✗'}</span>
       <code className="v3-grow v3-ellipsis">{test.cmd ?? test.commandId}</code>

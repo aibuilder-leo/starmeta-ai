@@ -638,7 +638,7 @@ it('routes a group draft only to the requester, starts once on private confirmat
   }
   const number = options.store.mustTask(id).public_number;
   expect(send.mock.calls).toEqual([[{ target: 'user', id: 'wps-alice',
-    text: number + ' 有操作待你审批\nhttps://rd.example.test/#/v3/w/' + number }]]);
+    text: number + ' 请审批这项操作\nhttps://rd.example.test/#/v3/w/' + number }]]);
   const manual = new P1AttentionRemind(db, options.access, port, () => new P1Attention(db, options.access));
   expect(manual.remind(actor(bob.userId), id).recipients).toBe(1);
   db.run('DELETE FROM auth_directory_emails WHERE email=?', 'alice@example.test');

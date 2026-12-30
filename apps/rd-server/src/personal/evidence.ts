@@ -178,5 +178,17 @@ export function personalEvidence(db: Db, projectId: string, taskId: string,
   const replyDraft = `${subject}，${conclusion}。${reason ? '需要核对「' + reason + '」。' : ''}${handoff ? handoff.label + '。' : ''}${next}`;
   const result = { taskId, publicNumber: work.publicNumber, state: work.state, deliveryVersion: version, status, summary,
     ...(reason ? { reason } : {}), checks, ...(handoff ? { handoff: handoff.label } : {}), retestDraft, replyDraft };
-  return PersonalEvidence.parse({ ...result, fingerprint: requestHash([result, delivery?.id, delivery?.evidenceId, review?.id, handoff?.id, dispute?.version]) });
+  // Existing watches compare this fingerprint. Preserve the stored calculation so a wording change can't send a notice.
+  const fingerprint = requestHash([result, delivery?.id, delivery?.evidenceId, review?.id, handoff?.id, dispute?.version]);
+  const handover = handoff ? handoff.label + '。' : '';
+  if (status === 'accepted') {
+    result.summary = subject + (report ? '的报告已验收。' : '已验收。') + '线上效果还要单独核实。';
+    result.replyDraft = result.summary + handover;
+  } else if (status === 'needs_review' && open.length) {
+    const first = open[0]!;
+    const issue = first.result === 'fail' ? '没通过' : '还没验证';
+    result.summary = subject + '还没验收。' + (open.length > 1 ? `有 ${open.length} 项要核对。` : '');
+    result.replyDraft = result.summary + `「${excerpt(first.text, 160)}」${issue}，请先核对这一项。` + handover;
+  }
+  return PersonalEvidence.parse({ ...result, fingerprint });
 }

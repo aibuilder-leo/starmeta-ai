@@ -5,7 +5,7 @@ import { DefinitionList, Section } from '../ui';
 
 export function PlanPanel({ session }: { session: V3Session }) {
   const plan = session.plan;
-  if (!plan) return <div className="v3-empty">还没有公示计划。</div>;
+  if (!plan) return <div className="v3-empty">还没发出工作计划。</div>;
   const authorization = plan.authorization;
   return (
     <div className="v3-plan">

@@ -153,7 +153,7 @@ export function bindCardTeam(store: Store, task: TaskRow, source: CardSource) {
   store.event({ taskId: task.id, runId: null, type: 'team.auto_created', payload: {
     ...(revisions.length ? { delegateRevisions: revisions } : {}),
     ...(reviewer && reviewer.active_revision_id ? { reviewRevisionId: reviewer.active_revision_id } : {}),
-    summary: source.groupTeam ? '群内任务已启动，主 Agent 负责分工和交付' :
-      '⚡ 任务启动，已自动建群 · 共享上下文：已确认的需求与验收条件、项目约定、' + store.mustProject(task.project_id).name + ' 代码库',
+    summary: source.groupTeam ? '群里的任务已开始。牵头员工负责分工，最后汇总结果。' :
+      '任务群已建好。成员可以查看确认过的需求、验收条件、项目约定和「' + store.mustProject(task.project_id).name + '」的代码。',
   } });
 }

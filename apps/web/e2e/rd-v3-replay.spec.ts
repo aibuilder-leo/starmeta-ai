@@ -384,7 +384,7 @@ test('返工中的小结不沿用旧版测试、旧 PR 或历史验收结论，�
   access.unavailable=true;
   await page.clock.fastForward(6500);
   await expect(screen).toHaveCount(0);
-  await expect(page.getByText(/工作项不可见/)).toBeVisible();
+  await expect(page.getByText(/暂时看不到这项任务，正在重连/)).toBeVisible();
   await expect(page.getByText('核准部分退款的归属')).toHaveCount(0);
 });
 
@@ -445,15 +445,15 @@ test('回放从提问、正式答复追到计划公示，手机小结只展示�
   await phases.getByRole('button',{name:'任务简报'}).click();
   await expect(page.locator('.brief-events')).toHaveText(/接收任务.*澄清需求.*收到 2 项答复.*制定计划/);
   await phases.getByRole('button',{name:'自主执行'}).click();
-  const trail=page.getByRole('list',{name:'计划公示前的澄清'});
-  await expect(trail).toHaveText(/提出问题.*选项答复 1 项.*书面答复 1 项.*公示计划/);
+  const trail=page.getByRole('list',{name:'计划发出前的问答'});
+  await expect(trail).toHaveText(/提出问题.*选项答复 1 项.*书面答复 1 项.*发出计划/);
   await expect(trail.locator('time')).toHaveCount(3);
   expect(await trail.locator('time').evaluateAll(els=>els.map(e=>e.getAttribute('datetime'))))
     .toEqual([replies.askedAt,replies.answeredAt,replies.publishedAt]);
   await checkWorkspaceAccess(page,'.brief-activity[aria-label]');
   await page.getByRole('button',{name:'任务小结'}).click();
   const screen=page.getByRole('dialog',{name:'任务小结'});
-  await expect(screen).toContainText('计划公示前，收到 2 项答复');
+  await expect(screen).toContainText('计划发出前，收到 2 项答复');
   await expect(screen).toContainText('选项答复 1 项 · 书面答复 1 项');
   await expect(screen).toContainText('核对订单来源');
   await expect(screen).not.toContainText('plan-3');
@@ -465,7 +465,7 @@ for (const [why,override] of [['计划不符',{planId:'plan-1'}],['答复晚于�
   test('不把无效澄清证据带入回放或小结 · '+why, async({page})=>{
     const writes=await playback(page,[candidate(3,4,true)],{replies:{...replies,...override}});
     await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'自主执行'}).click();
-    await expect(page.getByRole('list',{name:'计划公示前的澄清'})).toHaveCount(0);
+    await expect(page.getByRole('list',{name:'计划发出前的问答'})).toHaveCount(0);
     await page.getByRole('button',{name:'任务小结'}).click();
     const screen=page.getByRole('dialog',{name:'任务小结'});
     await expect(screen).toContainText('计划分成 2 步');
@@ -483,7 +483,7 @@ test.describe('交接跨过午夜', () => {
     const delivery={...candidate(3,4,true),submittedAt:'2026-01-01T17:00:00Z'};
     const writes=await playback(page,[delivery],{replies:afterMidnight});
     await page.getByRole('navigation',{name:'工作阶段'}).getByRole('button',{name:'自主执行'}).click();
-    const trail=page.getByRole('list',{name:'计划公示前的澄清'});
+    const trail=page.getByRole('list',{name:'计划发出前的问答'});
     await expect(trail.locator('time')).toHaveText(['2026/1/1 23:58:01','2026/1/2 00:02:19','2026/1/2 00:03:28']);
     expect(await trail.evaluate(node=>node.scrollWidth-node.clientWidth)).toBeLessThanOrEqual(1);
     await checkWorkspaceAccess(page,'.brief-activity[aria-label]');
