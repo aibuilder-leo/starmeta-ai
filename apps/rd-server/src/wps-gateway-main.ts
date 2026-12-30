@@ -15,6 +15,7 @@ try {
     host: process.env.STARMATE_WPS_GATEWAY_HOST?.trim() || '127.0.0.1',
     port: Number(process.env.STARMATE_WPS_GATEWAY_PORT ?? '8443'),
     tlsDir: required('TLS_DIR'), dataDir: required('DATA_DIR'), pilot,
+    expectedAppId: process.env.STARMATE_WPS_EXPECTED_APP_ID,
     appId: required('APP_ID'), companyId: required('COMPANY_ID'),
     syncPrivate: process.env.STARMATE_WPS_PRIVATE_SYNC === '1',
     syncGroups: process.env.STARMATE_WPS_GROUP_SYNC ? JSON.parse(process.env.STARMATE_WPS_GROUP_SYNC) : undefined,

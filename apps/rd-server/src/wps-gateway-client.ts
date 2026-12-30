@@ -6,6 +6,7 @@ import { request } from 'node:https';
 import { join } from 'node:path';
 import { P1IntegrationId, requestHash, WpsGatewayRpc, WpsPilot, WpsSharedApp } from '@starmeta-ai/contracts/rd';
 import type { z } from 'zod';
+import { wpsGatewayScopes } from './wps-gateway-scope';
 import { OutboxUnknownError } from './outbox';
 
 type Rpc = typeof WpsGatewayRpc;
@@ -75,14 +76,13 @@ export function wpsGatewayFromEnv(env: NodeJS.ProcessEnv): WpsPilotOptions | und
     }
     const companyId = P1IntegrationId.parse(env.STARMATE_WPS_COMPANY_ID);
     const pilot = WpsPilot.parse(JSON.parse(env.STARMATE_WPS_PILOT ?? ''));
-    const scope = requestHash([companyId, pilot]);
     const sharedApp = WpsSharedApp.optional().parse(env.STARMATE_WPS_SHARED_APP);
     const webOrigin = sharedApp==='secondary' ? undefined : env.STARMATE_WPS_WEB_ORIGIN;
     const appId = env.STARMATE_WPS_WEB_APP_ID;
     const web = webOrigin && webOrigin.startsWith('https://') && URL.canParse(webOrigin) &&
       new URL(webOrigin).origin === webOrigin && appId && P1IntegrationId.safeParse(appId).success
       ? { origin: webOrigin, appId } : undefined;
-    const loginScope = web && requestHash([companyId, pilot, web.origin, web.appId]);
+    const { scope, loginScope } = wpsGatewayScopes(companyId, pilot, sharedApp, env.STARMATE_WPS_EXPECTED_APP_ID, web);
     const tls = { ca: readFileSync(join(dir, 'ca.crt')), cert: readFileSync(join(dir, 'tls.crt')),
       key: readFileSync(join(dir, 'tls.key')), rejectUnauthorized: true };
     const post = (route: keyof Rpc, value: unknown) => new Promise<unknown>((resolve, reject) => {
