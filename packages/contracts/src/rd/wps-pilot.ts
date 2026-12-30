@@ -206,7 +206,8 @@ export type WpsReadResult={text?:string;groups?:{key:string;name:string}[];messa
 export const WpsCliRead = z.discriminatedUnion('kind', [
   z.strictObject({kind:z.literal('me')}),
   z.strictObject({kind:z.literal('document'),fileId:WpsResourceId}),
-  z.strictObject({kind:z.literal('meetings'),days:z.int().min(1).max(60)}),
+  // Inclusive Beijing calendar date. Omission retains the rolling window ending now.
+  z.strictObject({kind:z.literal('meetings'),days:z.int().min(1).max(60),through:z.iso.date().optional()}),
   z.strictObject({kind:z.literal('transcript'),meetingId:WpsResourceId}),
 ]);
 export type WpsCliRead = z.infer<typeof WpsCliRead>;

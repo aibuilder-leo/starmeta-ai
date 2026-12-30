@@ -83,7 +83,11 @@ export class DshChatRuntime implements ChatRuntime {
         // Never replay an earlier authorized answer as evidence for a new history request.
         if (history?.active && !history.active()) return json(response, 403, {error:'read_revoked'});
         if (history) requested.messages = history.messages;
-        else if (input.wps) requested.messages.push(...await wpsContext(text, input.wps, plan, signal));
+        else if (input.wps) {
+          const messages = await wpsContext(text, input.wps, plan, signal, input.meetings);
+          if (input.meetings) requested.messages = messages;
+          else requested.messages.push(...messages);
+        }
         const result = await this.fetchImpl(endpoint, {
           method: 'POST', redirect: 'error', signal,
           headers: { ...headers, accept: 'text/event-stream' },
