@@ -85,7 +85,7 @@ function Settings({ view, disabled, submit, cancel }: {
     e.preventDefault();
     if (!disabled) void submit({ action: 'start', expectedVersion: view.version, focus: focus.trim(), cadence });
   }}>
-    <p className="xp-note">SkyCoder 会根据关注方向分配临时助手。完成核对后，助手退出，SkyCoder 汇总建议。</p>
+    <p className="xp-note">SkyCoder 会按你关心的问题分工。临时助手查完资料就退出，由 SkyCoder 汇总建议。</p>
     <div className="discovery-method">
       <div><WorkspaceIcon name="inbox"/><strong>需求与反馈</strong><small>任务、Galaxy 卡片、复盘</small></div>
       <div><WorkspaceIcon name="review"/><strong>工程与交付</strong><small>提交、源码、评审和交付指标</small></div>
@@ -106,7 +106,7 @@ function Settings({ view, disabled, submit, cancel }: {
         <WorkspaceIcon name="compass"/>{cadence === 'once' ? '开始探索' : '开启持续探索'}
       </button>
     </div>
-    <p className="xp-note">{cadence !== 'once' && '立即探索一轮，之后按所选频率自动复查。'}只分析可访问的材料，报告会列出实际来源和信息缺口。研究会使用模型额度，结果仅自己可见，不自动派单或修改项目。</p>
+    <p className="xp-note">{cadence !== 'once' && '立即探索一轮，之后按所选频率自动复查。'}报告会列出查过哪些资料、哪些还没查到。探索会用模型额度。结果只有你能看，不会自动派活或改项目。</p>
   </form>;
 }
 
@@ -228,7 +228,7 @@ export default function DiscoveryPage({ enabled, ready, preview, specialProjects
   if (enabled) return <Workspace overview={overview} refreshChats={refreshChats} onDraft={onDraft} specialProjects={specialProjects}/>;
   return <>
     <p role="status">{!ready ? '正在核对探索权限…' : preview ? '只读预览不提供主动探索。' :
-      '当前账号暂时无法使用全局探索，请核对项目权限和模型配置。'}</p>
+      '暂时不能跨项目探索。请检查项目权限和模型设置。'}</p>
     <Specials projects={specialProjects}/>
   </>;
 }

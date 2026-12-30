@@ -440,7 +440,7 @@ test('回放顶部的“需要你”条说明现在要不要你出手，并给�
   // 进行中：没有需要你的事，可以去看实时进展。
   state = { state: 'running' }; handling = undefined;
   await page.reload();
-  await expect(need).toContainText('正在进行，没有需要你的事');
+  await expect(need).toContainText('任务在进行中，暂时不用你处理');
   await expect(need).toContainText('正在补齐测试');
   await need.getByRole('button', { name: '看实时进展' }).click();
   await expect(page.locator('.brief-panel', { hasText: '实时进展' })).toBeVisible();
@@ -478,21 +478,21 @@ test('员工页主区可以切到经验库和成长，经验标出带入次数�
   await tabs.getByRole('tab', { name: '经验' }).click();
   const library = page.getByRole('region', { name: '经验库' }).last();
   await expect(library).toContainText('项目约定');
-  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('近 30 天选入 6 个主工作项');
-  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('最近 2 小时前选入');
+  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('近 30 天，6 项主任务附带了这条经验');
+  await expect(library.locator('article', { hasText: '导出类任务要有幂等键' })).toContainText('最近一次在 2 小时前');
   await expect(library.locator('article', { hasText: '金额一律用整数分' })).toContainText('待确认');
   await expect(library.locator('article', { hasText: '交付说明先写结论' }).getByRole('link', { name: '查看来源任务' })).toHaveAttribute('href', '#/v3/brief/tsk_src');
   await expect(page.getByPlaceholder(/单独聊/)).toHaveCount(0);
   await tabs.getByRole('tab', { name: '成长' }).click();
   await expect(page.getByText('能力画像')).toBeVisible();
   const evidence = page.getByRole('region', { name: '成长证据' }).first();
-  await expect(evidence).toContainText('近 30 天新建的 5 个主工作项');
-  await expect(evidence).toContainText('同因 1 · 无关 1 · 未判定 1');
+  await expect(evidence).toContainText('近 30 天新建的 5 项主任务');
+  await expect(evidence).toContainText('同一原因 1 · 其他原因 1 · 待确认 1');
   await evidence.getByText('按项目查看').click();
   await expect(evidence).toContainText('费用中心');
-  await expect(evidence).toContainText('选入经验 4 · 有工具操作 2 · 独立验证通过 1 · 已审阅 5');
+  await expect(evidence).toContainText('附带经验 4 · 用过工具 2 · 独立验证通过 1 · 已审阅 5');
   expect(metricWindows).toContain('30');
-  await expect(page.getByText('暂时没有待你决定的改进')).toBeVisible();
+  await expect(page.getByText('还没有改进建议')).toBeVisible();
   await expect(page.getByText('员工配置 · 第 2 版')).toBeVisible();
   await tabs.getByRole('tab', { name: '对话' }).click();
   await expect(page.getByPlaceholder(/单独聊/)).toBeVisible();
@@ -524,11 +524,11 @@ test('有等本人确认的交接时，回放先提示确认接手，确认后�
   await expect(need).toContainText('林岚 把这项工作交给你');
   await need.getByRole('button', { name: '确认接手' }).click();
   await expect.poll(() => decisions).toEqual([{ decision: 'accept' }]);
-  await expect(need).toContainText('正在进行，没有需要你的事');
+  await expect(need).toContainText('任务在进行中，暂时不用你处理');
   // 不是接收人：按执行状态提示，不出现确认接手。
   accepted = false; recipient = false;
   await page.reload();
-  await expect(need).toContainText('正在进行，没有需要你的事');
+  await expect(need).toContainText('任务在进行中，暂时不用你处理');
   await expect(need.getByRole('button', { name: '确认接手' })).toHaveCount(0);
 });
 

@@ -1,3 +1,4 @@
+import { replyStyle } from '../src/plain-language';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { ChatService, FakeChatRuntime, openChatDatabase } from '../src/chat/service';
@@ -108,6 +109,7 @@ it('creates a private chat with a visible employee and runs it with that employe
     chat.send('local', direct.id, { requestId: '00000000-0000-4000-8000-000000000009', text: '你记得提交规范吗' }, () => true);
     await expect.poll(() => runs.length).toBe(1);
     expect(runs[0]!.system).toContain('阿程');
+    expect(runs[0]!.system).toContain(replyStyle);
     const plain = chat.create('local');
     chat.send('local', plain.id, { requestId: '00000000-0000-4000-8000-000000000010', text: '你好' }, () => true);
     await expect.poll(() => runs.length).toBe(2);

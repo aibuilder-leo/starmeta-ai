@@ -82,12 +82,14 @@ it('persists a real internal group work for an authenticated WPS group and keeps
   const result = await groups.propose(input, scope);
   expect(result.privateText).toContain('群协作任务草稿');
   expect(result.privateText).toContain('确认 ');
-  expect(result.groupText).toContain('已生成群协作任务草稿');
+  expect(result.groupText).toMatch(/建议由.+牵头.*还没开工，请发起人在私聊里确认分工/);
+  expect(result.groupText).not.toContain(input.text);
+  expect(result.groupText).not.toContain(result.approvalCode!);
   expect(options.store.database.get('SELECT 1 FROM chat_groups WHERE project_id=?', projectId)).toBeTruthy();
   expect(options.store.database.get('SELECT 1 FROM group_works')).toBeTruthy();
   expect(options.chatDb.get('SELECT state FROM wps_group_proposals')).toMatchObject({ state: 'proposed' });
   const followed = await groups.propose({ ...input, requestId: 'wps-message-follow', quoteMsgId: 'wps-source-1', text: '现在进展如何？' }, scope);
-  expect(followed.privateText).toContain('仍待发起人私聊确认');
+  expect(followed.privateText).toContain('任务还没开始。请发起人在私聊里确认草稿');
   expect(options.store.database.all('SELECT id FROM group_works')).toHaveLength(1);
   const code = /确认 ([A-F0-9]{8})/u.exec(result.privateText)?.[1];
   expect(code).toBeTruthy();
@@ -144,7 +146,7 @@ it('freezes read-only group delivery at approval and completes the P1 report on 
   expect((await alice.read(path+'/team-timeline')).json().items).toContainEqual(expect.objectContaining({
     supplement:'pending_scope',text:change.text}));
   const conflict=await conversation.handle({...change,requestId:'conflict',text:'T-99998 补充验收条件，不要覆盖。'});
-  expect(conflict[0]!.text).toContain('未找到唯一');
+  expect(conflict[0]!.text).toContain('请回复原派活消息');
   for (const [index,text] of [task().public_number+' 的修复进度怎么样了？','这个问题修复了吗？','这个任务现在做到哪一步了？'].entries()) {
     const replies=await conversation.handle({...request,text,requestId:'query-'+index,sourceMessageId:'state-'+index});
     expect(replies[0]!.text).toContain(task().public_number+' 等待验收');

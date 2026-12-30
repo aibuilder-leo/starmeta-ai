@@ -188,7 +188,7 @@ test('私聊只把本条明确要求自动组队的需求带进群，由该员�
   await expect(page.getByRole('button', { name: '组队并开工' })).toHaveCount(0);
   await input.fill('请自动组队：' + request);
   await expect(page.getByText('小程 牵头')).toBeVisible();
-  await expect(page.getByText(/仅本条需求会带入群/)).toBeVisible();
+  await expect(page.getByText(/群里只带入这条需求/)).toBeVisible();
   await expect(page.getByRole('button', { name: '组队并开工' })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await input.press('Enter');

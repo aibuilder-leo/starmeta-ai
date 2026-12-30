@@ -154,7 +154,7 @@ export default function Brief({id,overview,suspended,refreshChats,refreshOvervie
           {step===4 && <Learning v={view} overview={overview} canConfirm={canDispatch && !oidcMode} reload={()=>bump(n=>n+1)}/>}
         </div>
       </div>
-    </main> : <div role="status" className="brief-empty">{error ? '工作项不可见或读取失败，正在重新连接。' : !overview ? '正在加载项目…' : !task ? '暂无可回放的任务。先在工作台派发一项工作。' : !scope ? '当前没有可访问的项目。' : '正在核对工作记录…'}</div>}
+    </main> : <div role="status" className="brief-empty">{error ? '暂时看不到这项任务，正在重连。' : !overview ? '正在加载项目…' : !task ? '暂无可回放的任务。先在工作台派发一项工作。' : !scope ? '当前没有可访问的项目。' : '正在核对工作记录…'}</div>}
   </div>;
 }
 
@@ -221,28 +221,35 @@ function NeedBar({v,overview,jump,reload}:Details & Roster & Jump & {reload:()=>
     if (mine) action={label:'去审批',href:room('gate')};
   } else if (state==='waiting' && waitReason==='question') {
     tone='ask'; title=mine?'需要你回答问题':'等待回答';
-    detail=v.questions[0]?.prompt ?? '员工在开工前需要澄清';
+    detail=v.questions[0]?.prompt ?? '请在任务群的问题卡里回答。';
     if (mine) action={label:'去回答',href:room()};
   } else if (state==='waiting') {
-    tone='ask'; title=mine?'需要你确认':'等待确认'; detail='员工在等人处理后继续';
-    if (mine) action={label:'去处理',href:room()};
+    tone='ask';
+    if (waitReason==='resource') {
+      title='等待资源'; detail='资源还没准备好。请到任务群查看进度。';
+    } else {
+      title=waitReason==='publish' ? '发布结果待核对' : waitReason==='plan' ? '计划待确认' :
+        waitReason==='review' ? '等待审阅' : '等待确认';
+      detail=mine ? '请到任务群查看并处理。' : '负责人处理后，任务才能继续。';
+      if (mine) action={label:'去处理',href:room()};
+    }
   } else if (state==='review') {
     tone='ask'; title=mine?'需要你验收第 '+v.task.deliveryVersion+' 版':'等待验收';
-    detail='结论和证据在「交付成果」；在任务群里通过或退回。';
+    detail=mine ? '请先看「交付成果」，再到任务群通过或退回。' : '可在「交付成果」查看改动和验证结果。';
     if (mine) action={label:'去验收',href:room()};
     side=<button type="button" className="brief-text" onClick={()=>jump(3)}>看交付成果 <Icon name="next" size={14}/></button>;
   } else if (state==='failed') {
-    tone='warn'; title='执行失败'; detail=v.failure?.message ?? v.task.failure?.message ?? '可以在任务群里查看原因和重试';
+    tone='warn'; title='执行失败'; detail=v.failure?.message ?? v.task.failure?.message ?? '请到任务群查看失败原因。';
     action={label:'查看原因',href:room()};
   } else if (LIVE.has(state)) {
-    title='正在进行，没有需要你的事';
+    title='任务在进行中，暂时不用你处理';
     detail=currentProgress(v).at(-1)?.summary ?? statusOf(v);
     side=<button type="button" className="brief-text" onClick={()=>jump(1)}>看实时进展 <Icon name="next" size={14}/></button>;
   } else if (state==='done') {
     // 状态已在顶部徽标里，这里不重复同一个词。
-    title='已经结束，没有需要你的事'; detail=versionOf(v) ? '第 '+versionOf(v)!.version+' 版 · 证据和改动都保留在下面' : '工作已结束';
+    title='任务已完成'; detail=versionOf(v) ? '下方可查看第 '+versionOf(v)!.version+' 版的交付记录。' : '下方可查看工作记录。';
   } else {
-    title='没有需要你的事'; detail=statusOf(v)+' · 可以在任务群里继续或重新安排';
+    title=statusOf(v); detail=state==='cancelled' ? '任务已取消，工作记录仍可查看。' : '请到任务群查看详情。';
   }
   return <section className={'brief-need '+tone} aria-label="需要你">
     <div><b>{title}</b><span>{detail}</span>{who && <small>{who}</small>}</div>
@@ -300,7 +307,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const steps = [
     [first?.at ?? v.task.createdAt, '接收任务', v.task.employeeName ? agentName(v.task.employeeName)+' 接手' : v.task.publicNumber],
     ...(replies ? [[replies.answeredAt, '澄清需求', '收到 '+replies.count+' 项答复']] : []),
-    [replies?.publishedAt ?? v.timeline.find(t=>t.type==='plan.published')?.at, '制定计划', v.plan ? v.plan.stages.length+' 个步骤' : '尚未公示'],
+    [replies?.publishedAt ?? v.timeline.find(t=>t.type==='plan.published')?.at, '制定计划', v.plan ? v.plan.stages.length+' 个步骤' : '计划还没发出'],
     [lanes?v.timeline.filter(t=>t.type==='children.integrated').at(-1)?.at:actions.at(-1)?.at,
       lanes?'并行执行':v.task.workKind==='analysis'?'只读分析':v.task.workKind==='review'?'只读评审':'执行任务',
       lanes?ready+' / '+lanes.length+' 项已交回':actions.length ? actions.length + ' 条操作记录':'暂无操作'],
@@ -368,15 +375,15 @@ function Execution({v,overview}:Details & Roster){
         <div className="brief-terminal"><WorkTerminal session={v}/></div>
       </Panel>}
       {v.session.parallel && <Panel title="团队分工"><TaskText text={v.session.parallel.reason} /><Lanes v={v} overview={overview}/></Panel>}
-      {replies && <Panel title="计划前的澄清" aside={<code>{replies.count} 项答复</code>}>
-        <ol className="brief-activity" aria-label="计划公示前的澄清">
+      {replies && <Panel title="计划发出前的问答" aside={<code>{replies.count} 项答复</code>}>
+        <ol className="brief-activity" aria-label="计划发出前的问答">
           <li><time dateTime={replies.askedAt}>{replyTime(replies.askedAt)}</time><i/><span>提出问题</span></li>
           <li><time dateTime={replies.answeredAt}>{replyTime(replies.answeredAt)}</time><i/><span>{replies.label}</span></li>
-          <li><time dateTime={replies.publishedAt}>{replyTime(replies.publishedAt)}</time><i/><span>公示计划</span></li>
+          <li><time dateTime={replies.publishedAt}>{replyTime(replies.publishedAt)}</time><i/><span>发出计划</span></li>
         </ol>
       </Panel>}
       <Panel title="工作计划" aside={v.plan && <code>v{v.plan.version}</code>}>
-        {v.plan?.stages.map((s,i)=><div className="brief-item" key={i}><b>{i+1}. {markdownText(s.name)}</b>{s.detail && <TaskText text={s.detail}/>}</div>) ?? <Empty>计划尚未公示</Empty>}
+        {v.plan?.stages.map((s,i)=><div className="brief-item" key={i}><b>{i+1}. {markdownText(s.name)}</b>{s.detail && <TaskText text={s.detail}/>}</div>) ?? <Empty>还没发出工作计划。</Empty>}
       </Panel>
       <Panel title="人工把关">{v.session.gates.length?v.session.gates.map(g=><div className="brief-item" key={g.id}><b>{g.summary.what}</b><TaskText text={g.summary.why} /></div>):<Empty>本次任务没有触发待审批操作。</Empty>}</Panel>
     </div>
@@ -393,7 +400,7 @@ function Verification({v}:Details){
         <code>{t.cmd??t.commandId}</code><p>{testSummary([t]).text} · 退出码 {t.exitCode??'未知'} {t.durationMs!=null?' · '+t.durationMs+' ms':''}</p>
         {t.log?.status==='available' && t.log.text && <details className="brief-log" open={t.log.text.length<1200}><summary>测试输出{t.log.truncated?'（已截断）':''}</summary><pre role="region" tabIndex={0} aria-label={`${t.cmd??t.commandId} 测试输出`}>{t.log.text}</pre></details>}
       </div>)}
-      {!tests.length&&<Empty>此版本暂无测试命令记录。</Empty>}
+      {!tests.length&&<Empty>这版还没有测试命令记录。</Empty>}
       {proof?.checks?.map((c,i)=>{
         const status=c.result==='unverified' ? manualStatus(delivery,proof,i) : undefined;
         return <div key={i} className="brief-item"><TaskText text={c.text}/>
@@ -491,7 +498,7 @@ function Delivery({v,canDispatch,project,refresh}:Details & {canDispatch:boolean
       {canDispatch && v.task.projectId && delivery?.continuationEvidenceId && <ContinueDevelopment
         key={delivery.continuationEvidenceId} projectId={v.task.projectId} taskId={v.task.id} taskNumber={v.task.publicNumber}
         deliveryVersion={delivery.version} evidenceId={delivery.continuationEvidenceId}/>}
-      {!delivery && <Empty>本轮尚未提交成果。可以选择历史版本查看。</Empty>}
+      {!delivery && <Empty>这次还没交付。可以切换到之前的版本查看。</Empty>}
       {delivery?.evidence?.tests?.length ? <div className="brief-commit"><b>{testSummary(delivery.evidence.tests).text}</b>{delivery.evidence.commitSha && <code title={delivery.evidence.commitSha}>{delivery.evidence.commitSha.slice(0,12)}</code>}</div>:null}
       {record?.latest && delivery?.reworkComment && <blockquote><TaskText text={delivery.reworkComment}/></blockquote>}
       {report && <div className="brief-pre">{'conclusion' in report?<AnalysisDetails report={report} incident={incidentMetaOf(v)}>
@@ -584,12 +591,12 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
             <Icon name="grow" size={16}/><span>经验来源 · {origin.publicNumber} {markdownText(origin.title)}</span><Icon name="link" size={15}/></a>}
         </div>;
       })}
-      {!prior.length && <Empty>任务启动时未带入历史经验。</Empty>}
+      {!prior.length && <Empty>这次开工时没有引用以前的经验。</Empty>}
       {reviewed.map(d=><div key={d.version} className="brief-item"><b>第 {d.version} 版审阅意见</b><TaskText text={d.reworkComment ?? ''} /></div>)}
     </Panel>
     <div className="brief-stack">
       {!!v.session.failureRetrospectives?.length && <Panel title="失败复盘">{v.session.failureRetrospectives.map(review=><FailureReview key={review.runId} review={review}/>)}</Panel>}
-      {(!!created.length || !!proposals.length || !followups.size) && <Panel title="本次沉淀" aside={employee && <a className="brief-text" href={shellLink('/dm/'+encodeURIComponent(employee))}>员工档案 <Icon name="link" size={15}/></a>}>
+      {(!!created.length || !!proposals.length || !followups.size) && <Panel title="这次记下了什么" aside={employee && <a className="brief-text" href={shellLink('/dm/'+encodeURIComponent(employee))}>员工档案 <Icon name="link" size={15}/></a>}>
         {created.map(m=>{
           const record=active.find(a=>a.id===m.memoryId && a.revision===m.revision);
           return <div className="brief-item" key={m.memoryId}><b>已生效 · 项目约定 v{m.revision}</b>{record && <TaskText text={record.text} />}

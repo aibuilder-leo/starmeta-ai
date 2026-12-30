@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ChatService, openChatDatabase } from '../src/chat/service';
 import { expect,it,vi } from 'vitest';
+import { replyStyle } from '../src/plain-language';
 import { wpsContext } from '../src/chat/wps-tool';
 import { OfficialWpsClient } from '../src/wps-official';
 
@@ -11,7 +12,12 @@ it('limits WPS access to the current request and treats the response as untruste
   for(const op of [{kind:'document',fileId:'12'},{kind:'document',fileId:'other'},{kind:'send'},{kind:'me',hostId:'other'}])
     await wpsContext('读取 WPS 智能文档 123',read,plan(op),signal);
   expect(read).not.toHaveBeenCalled();
-  const result=await wpsContext('读取 WPS 智能文档 123',read,plan({kind:'document',fileId:'123'}),signal);
+  const decide = vi.fn(plan({kind:'document',fileId:'123'}));
+  const result=await wpsContext('读取 WPS 智能文档 123',read,decide,signal);
+  expect(decide.mock.calls.flat()).not.toContainEqual(expect.objectContaining({
+    messages: expect.arrayContaining([expect.objectContaining({content:expect.stringContaining(replyStyle)})]),
+  }));
+  expect(result[0]).toMatchObject({role:'system',content:expect.stringContaining(replyStyle)});
   expect(read).toHaveBeenCalledOnce();
   expect(result.at(-1)?.content).toContain('资料');
   expect(result.at(-1)?.content).not.toContain('abcdefghijklmnop');

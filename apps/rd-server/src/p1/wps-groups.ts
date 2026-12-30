@@ -193,16 +193,16 @@ export class WpsGroupBridge {
     const delivery = plan.workKind === 'analysis' ? '只读分析，仅交付报告' : work.diff_only ? '仅交付代码差异' : '按项目设置交付代码';
     const delegates = plan.delegates.map(item => this.options.store.mustEmployee(item.employeeId).name);
     const reviewer = plan.reviewEmployeeId ? this.options.store.mustEmployee(plan.reviewEmployeeId).name : undefined;
-    const groupText = `已生成群协作任务草稿，主责 ${safe(lead)}${delegates.length ? `，协作 ${delegates.map(safe).join('、')}` : ''}${reviewer ? `，交叉评审 ${safe(reviewer)}` : ''}。请在与星伴的私聊中确认后启动。`;
-    const privateText = ['群协作任务草稿（未启动）', '需求 · ' + safe(text), '交付 · ' + delivery, '主责 · ' + safe(lead),
-      delegates.length ? '协作 · ' + delegates.map(safe).join('、') : '协作 · 无', reviewer ? '交叉评审 · ' + safe(reviewer) : '',
+    const groupText = `建议由${safe(lead)}牵头${delegates.length ? `，${delegates.map(safe).join('、')}协助` : ''}${reviewer ? `，${safe(reviewer)}评审` : ''}。还没开工，请发起人在私聊里确认分工。`;
+    const privateText = ['群协作任务草稿（未启动）', '需求 · ' + safe(text), '交付 · ' + delivery, '牵头 · ' + safe(lead),
+      delegates.length ? '协作 · ' + delegates.map(safe).join('、') : '', reviewer ? '评审 · ' + safe(reviewer) : '',
       '验收条件', ...plan.acceptance.map((item, i) => `${i + 1}. ${safe(item)}`)].filter(Boolean).join('\n');
     return { groupText, privateText };
   }
 
   /** Resolve within the currently authorized group. Never fall back to a project-wide search. */
   private async follow(input: Input, groupId: string | undefined, scope: Scope): Promise<WpsGroupResult> {
-    const missing = {privateText:'未找到唯一的群任务。请回复原派活消息，或写明本群工作项编号，例如「T-1001 查看进度」。'};
+    const missing = {privateText:'我没认出是哪项任务。请回复原派活消息，或带上本群的编号，比如「T-1001 查看进度」。'};
     const numbers = wpsTaskNumbers(input.text);
     if (!groupId || numbers.length>1) return missing;
     const quoted = input.quoteMsgId && this.db.get<{work_id:string}>(
@@ -222,23 +222,23 @@ export class WpsGroupBridge {
     const number=task?.public_number || task?.id;
     if (wpsGroupSupplement(input.text)) {
       if (!quoted && !numbers.length) return missing;
-      if (!task) return {privateText:'原任务还未启动。请先取消原草稿，再把补充条件和完整要求一起发来。'};
+      if (!task) return {privateText:'任务还没开始。请先取消草稿，再把新条件和原需求一起发来。'};
       const body=TaskNoteBody.safeParse({expectedVersion:task.version,text:input.text});
       if (!body.success) return {privateText:'请将变更建议整理到 2000 字内，再引用原任务补充。'};
       await recordTaskNote(this.options.store,this.options.access,input.caller,task.id,body.data,'wps',
         requestHash([scope.origin,input.sourceMessageId??input.requestId]));
       const link=this.options.publicOrigin ? '\n'+this.options.publicOrigin.replace(/\/$/u,'')+'/#/v3/g/'+encodeURIComponent(task.id)+'?shell=3' : '';
-      const status=`工作项 ${number} 已收到变更建议，尚未修改计划或启动返工。`;
-      return {privateText:status+'\n本次补充：'+safe(body.data.text)+'\n请在任务群核对，待审时可将它用作退回意见。'+link,
+      const status=`${number} 的补充要求已记下。尚未修改计划，也没开始返工。`;
+      return {privateText:status+'\n本次补充：'+safe(body.data.text)+'\n请在任务群核对。验收时可以把这条要求作为退回意见。'+link,
         groupText:status,groupId:input.chatId};
     }
     if (!wpsGroupProgress(input.text)) return {privateText:'请说明要「查看进度」「补充验收条件」还是「另开任务」。未新建任务。'};
     const proposal=this.chatDb.get<Proposal>('SELECT * FROM wps_group_proposals WHERE work_id=?',work.id);
     const version=task && task.delivery_version>0 ? `，交付版本 v${task.delivery_version}` : '';
-    const status=task ? `工作项 ${number} ${progressLabels[task.state]}${version}。详情请在星伴工作台查看。` :
-      proposal?.state==='cancelled' ? '该群协作草稿已取消，未启动工作项。' :
-      !proposal || proposal.expires_at<=Date.now() ? '该群协作草稿已过期，未启动工作项。' :
-      '该群协作草稿仍待发起人私聊确认，尚未启动工作项。';
+    const status=task ? `工作项 ${number} ${progressLabels[task.state]}${version}。打开星伴工作台可看详情。` :
+      proposal?.state==='cancelled' ? '草稿已取消，任务没启动。' :
+      !proposal || proposal.expires_at<=Date.now() ? '草稿已过期，任务还没开始。' :
+      '任务还没开始。请发起人在私聊里确认草稿。';
     return {privateText:status,groupText:status,groupId:input.chatId};
   }
 
@@ -278,7 +278,7 @@ export class WpsGroupBridge {
     this.chatDb.run('INSERT INTO wps_group_proposals(work_id,group_id,chat_id,version,account_key,origin,request_id,input_hash,code,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
       work.id, group.id, input.chatId, group.version, scope.account, scope.origin, input.requestId, hash, code, expires);
     const preview = this.preview(group, input.text, work);
-    return { privateText: preview.privateText + `\n请本人在 30 分钟内回复「确认 ${code}」启动，或回复「取消 ${code}」放弃。`,
+    return { privateText: preview.privateText + `\n请在 30 分钟内回复「确认 ${code}」启动，或回复「取消 ${code}」放弃。`,
       approvalCode: code, groupText: preview.groupText, groupId: input.chatId };
   }
 
@@ -288,11 +288,11 @@ export class WpsGroupBridge {
       AND (origin=? OR ?='p2p')`, scope.account, code, scope.origin, input.chatType);
     if (!row) return;
     if (input.chatType === 'group' && input.chatId !== row.chat_id) return { privateText: expired };
-    if (row.state === 'confirmed') return { privateText: '该草稿已确认，不会重复启动工作项。' };
-    if (row.state === 'cancelled') return { privateText: '该草稿已取消，未启动工作项。' };
+    if (row.state === 'confirmed') return { privateText: '你已确认过这张草稿，不会重复派活。' };
+    if (row.state === 'cancelled') return { privateText: '草稿已取消，任务没启动。' };
     if (row.expires_at <= Date.now() || row.state === 'expired') {
       this.chatDb.run("UPDATE wps_group_proposals SET state='expired' WHERE work_id=? AND state='proposed'", row.work_id);
-      return { privateText: '该群协作草稿已过期，未启动工作项。请重新派活。', outcome: 'expired' };
+      return { privateText: '草稿已过期，任务还没开始。请重新派活。', outcome: 'expired' };
     }
     const group = this.readGroup(input, row.chat_id);
     if (!group || group.id !== row.group_id || group.version !== row.version) return { privateText: expired, outcome: 'expired' };
@@ -300,7 +300,7 @@ export class WpsGroupBridge {
     if (work.author_id !== input.caller.subjectId) return { privateText: expired };
     if (!confirm) {
       this.chatDb.run("UPDATE wps_group_proposals SET state='cancelled' WHERE work_id=? AND state='proposed'", row.work_id);
-      return { privateText: '已取消群协作任务草稿，未启动工作项。', outcome: 'cancelled' };
+      return { privateText: '草稿已取消，任务没启动。', outcome: 'cancelled' };
     }
     const guard = () => {
       this.authorize(input);
@@ -315,12 +315,12 @@ export class WpsGroupBridge {
     }
     const current = workById(this.options.store, group.id, row.work_id);
     const task = current.task_id ? this.options.store.mustTask(current.task_id) : undefined;
-    if (!task) throw new RdError(ErrorCodes.version_conflict, '群协作工作项尚未创建');
+    if (!task) throw new RdError(ErrorCodes.version_conflict, '还没创建这项群任务');
     this.chatDb.run("UPDATE wps_group_proposals SET state='confirmed' WHERE work_id=? AND state='proposed'", row.work_id);
     const number = task.public_number || task.id;
-    return { privateText: `工作项 ${number} 已创建，后续审批、执行和验收请在星伴处理。` +
+    return { privateText: `工作项 ${number} 已创建。请在星伴查看进度、审批和验收。` +
         (this.options.publicOrigin ? `\n${this.options.publicOrigin.replace(/\/$/u, '')}/#/v3/w/${encodeURIComponent(number)}` : ''),
       outcome: 'confirmed', groupText: task.work_kind === 'analysis' ? `只读分析工作项 ${number} 已启动，将交付分析报告。` :
-        `群协作工作项 ${number} 已启动，主责和专家团将按任务卡继续跟进。`, groupId: row.chat_id };
+        `工作项 ${number} 已启动。在群里回复原消息并 @星伴 说「查看进度」就能跟进。`, groupId: row.chat_id };
   }
 }

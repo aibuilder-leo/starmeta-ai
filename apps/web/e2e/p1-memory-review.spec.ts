@@ -198,7 +198,7 @@ test('复盘冲突需对照旧记忆，不能在单条核对中直接生效', as
   const { detail, writes } = await setup(page);
   detail.requiresConflictReview = true;
   const dialog = await profile(page);
-  await expect(dialog).toContainText('对照新旧内容');
+  await expect(dialog).toContainText('和之前的记忆不一致');
   await expect(dialog.getByRole('button')).toHaveCount(1);
   expect(writes).toEqual([]);
 });
@@ -302,8 +302,8 @@ test('按项目复核来源、编辑正反练习、确认与搁置，修改需�
   await page.setViewportSize({ width: 1440, height: 1600 });
   const { region, writes, keys } = await openLearning(page);
   await expect(page.getByText(/1 项专属技能的来源已失效/)).toBeVisible();
-  await expect(region).toContainText('2 个主工作项 · 1 个后续通过');
-  await expect(region).toContainText('已记录 15 分钟，覆盖 1/2 个主工作项');
+  await expect(region).toContainText('2 项主任务 · 后来通过了 1 项');
+  await expect(region).toContainText('2 项任务中，有 1 项记录了人工补救用时，共 15 分钟。');
   await expect(region).toContainText('允许重复创建时停止。');
   await region.getByText(/查看来源与后续结果/).click();
   await expect(region.getByRole('link', { name: 'T-1' }).first()).toHaveAttribute('href', /brief\/tsk_1/);
@@ -319,16 +319,16 @@ test('按项目复核来源、编辑正反练习、确认与搁置，修改需�
   await info.attach('growth-proposal', { path: preview, contentType: 'image/png' });
   await region.getByRole('button', { name: '标为待练习' }).click();
   await expect(region.getByText('待练习', { exact: true })).toBeVisible();
-  await region.getByText('核对经验选入与封存检查').click();
+  await region.getByText('检查经验选得对不对，准备独立考题').click();
   const recall = region.getByRole('region', { name: '公开练习的本地检索' });
   await expect(recall).toContainText('经验 v2');
   await expect(recall).toContainText('2 题需核对');
   await expect(recall).toContainText('漏选');
-  await expect(recall).toContainText('仍选入');
+  await expect(recall).toContainText('不适用，却选中了');
   await expect(recall).not.toContainText('第 3 题');
   await expect(recall).not.toContainText('不会重复写入');
   await info.attach('recall-preview', { body: await recall.screenshot({ path: info.outputPath('recall-preview.png') }), contentType: 'image/png' });
-  await region.getByText('核对经验选入与封存检查').click();
+  await region.getByText('检查经验选得对不对，准备独立考题').click();
   await region.getByRole('button', { name: '编辑方法与练习' }).click();
   await region.getByLabel('排除条件', { exact: true }).fill('仅变更导出格式');
   await expect(region.getByLabel('练习 3 类型')).toHaveValue('regression');
@@ -444,7 +444,7 @@ async function openTrials(page: Page) {
     return route.fulfill({ json: GrowthTrialPage.parse(subject) });
   });
   await region.getByRole('button', { name: '标为待练习' }).click();
-  await region.getByText('核对经验选入与封存检查').click();
+  await region.getByText('检查经验选得对不对，准备独立考题').click();
   await expect(region.getByText('影子试验 · 比较方法选入')).toBeVisible();
   expect(reads).toHaveLength(0);
   await region.getByText('影子试验 · 比较方法选入').click();

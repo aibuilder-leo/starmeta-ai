@@ -39,7 +39,7 @@ export function WatchMinute({action, projectId,noteId}:{action:MeetingAction;pro
   }
   if(!['open','doing'].includes(action.state))return null;
   return <div className="notes-watch">{!open?<button className="btn sm" onClick={()=>setOpen(true)}>帮我盯住</button>:<>
-    <div className="tip">只将这一条交给个人助理，定期核对进展和交付回执，自动加入会前回顾。不会派活或对外发送。</div>
+    <div className="tip">助理只跟进这一项，定期查进度和交付记录，开会前提醒你回顾。不会派活或发给别人。</div>
     <div className="acts"><label>跟进至 <input type="datetime-local" value={until} onChange={e=>setUntil(e.target.value)}/></label>
       <button className="btn sm ink" disabled={!until||busy} onClick={()=>void start()}>{busy?'正在核对…':'确认持续跟进'}</button>
       <button className="btn sm" disabled={busy} onClick={()=>setOpen(false)}>取消</button></div>
@@ -91,7 +91,7 @@ export function ReviewTools({note,members,edit,reload}:{note:MeetingNote;members
       {data&&draft&&<>
       {mode==='会前回顾'&&<>
         <h3>{data.review.topic||'本次会议'} · {data.recap.length} 场</h3>
-        <p className="tip">按本人纪要中的相同议题归集，最多展示 20 场。可在「修订」中调整议题。</p>
+        <p className="tip">这里只看你讨论过同一议题的会议，最多 20 场。可在「修订」里调整议题。</p>
         {data.conflicts.map(text=><p className="notes-caution" key={text}>需核对 · {text}</p>)}
         {data.recap.map(row=><article key={row.id}>
           <b>{date(row.createdAt)} · {row.id===note.id?row.title:<a href={meetingLink(note.projectId,row.id)}>{row.title}</a>}</b>
@@ -113,7 +113,7 @@ export function ReviewTools({note,members,edit,reload}:{note:MeetingNote;members
           {d.state!=='active'&&<input aria-label="变更说明" value={d.reason??''} placeholder="填写变更依据或冲突原因" maxLength={500} onChange={e=>update(i,{reason:e.target.value})}/>}
         </div>)}
         <button className="btn sm" disabled={draft.decisions.length>=16} onClick={()=>setDraft({...draft,decisions:[...draft.decisions,{text:'',state:'active'}]})}>＋ 新增决定</button>
-        <p className="tip">保存后自动撤回旧摘录、更新个人索引。原文和行动项不变，已变更、作废或存疑的决定保留在回顾中。</p>
+        <p className="tip">保存会撤回旧摘录，更新你的搜索结果。原文和行动项不变。改过、作废或有争议的决定仍能在回顾里查到。</p>
         <button className="btn sm ink" disabled={busy} onClick={()=>{
           const edited=MeetingReview.safeParse({...draft,discussion:draft.discussion.filter(t=>t.trim()),decisions:draft.decisions.map(d=>d.state==='active'?{text:d.text,state:d.state}:d)});
           if(!edited.success){setError('请填写标题、决定和变更说明。要点最多 16 条，每条不超过 500 字。');return;}
@@ -123,7 +123,7 @@ export function ReviewTools({note,members,edit,reload}:{note:MeetingNote;members
       </>}
       {mode==='分享'&&<>
         <label>摘录预览<textarea rows={7} value={excerpt} maxLength={8000} onChange={e=>setExcerpt(e.target.value)}/></label>
-        <p className="tip">已尝试隐藏联系方式、链接和凭据，请核对姓名和敏感信息。只分享框中内容，接收人在「分享给我的摘录」中查看。撤回不能收回已复制的文字。</p>
+        <p className="tip">只分享框里的文字。系统已尝试隐藏联系方式、链接和凭据，请再检查姓名和敏感信息。对方可在「分享给我的摘录」查看，撤回后仍可能保留副本。</p>
         <div className="notes-bar"><select aria-label="接收人" value={person} onChange={e=>setPerson(e.target.value)}>
           <option value="">选择项目成员</option>{members.map(p=><option key={p.userId} value={p.userId}>{p.displayName}</option>)}</select>
           <button className="btn sm ink" disabled={!person||!excerpt.trim()||busy} onClick={()=>void change({op:'share',userId:person,excerpt},'已分享本人核对的摘录')}>确认分享</button></div>

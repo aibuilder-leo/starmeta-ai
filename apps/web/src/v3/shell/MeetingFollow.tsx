@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { MeetingAction, MeetingFollow, MeetingMember } from '@starmeta-ai/contracts/rd/browser';
 
 export type Participation = { viewerId?: string | undefined; members: MeetingMember[]; assigned?: boolean };
-const delivery = { pending: '私信待发送', sent: '私信已发送', failed: '私信发送失败，请核对绑定', unknown: '私信送达待核对' };
+const delivery = { pending: '私信待发送', sent: '私信已发送', failed: '私信发送失败，请核对绑定', unknown: '还不确定对方是否收到私信' };
 function localMinute(date: Date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
@@ -43,7 +43,7 @@ export function Follow({ action, members, viewerId, canEdit, assigned, busy, sav
           members.some(other => other.userId !== m.userId && other.displayName === m.displayName) ? ' · ' + m.userId.slice(-6) : ''}</option>)}
       </select></label>}
       {timed && <label>截止时间（本地）<input type="datetime-local" required value={deadline} onChange={e => setDeadline(e.target.value)}/></label>}
-      {mode === 'assign' && <p className="tip">将通过 WPS 私信发出这条行动项和期限。对方只能查看这一项，不能查看整份纪要。</p>}
+      {mode === 'assign' && <p className="tip">对方会收到一条 WPS 私信，只能看到这项待办和期限，看不到整份纪要。</p>}
       {mode === 'withdraw' && <p>撤回后将停止催办并通知负责人。</p>}
       {(mode === 'submit' || mode === 'return') && <label>{mode === 'submit' ? '完成结果或交付依据' : '退回原因'}
         <textarea required maxLength={mode === 'submit' ? 1000 : 500} value={text} onChange={e => setText(e.target.value)}/></label>}

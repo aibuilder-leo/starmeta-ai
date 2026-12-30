@@ -1,6 +1,7 @@
 import { ErrorCodes, GroupRecommendation, GroupWorkPlan, inferTaskKind, projectRules, RdError, templatePosition,
   type GroupCandidate, type GroupSummary } from '@starmeta-ai/contracts/rd';
 import { loadEmployeeConfiguration } from '../agent-config';
+import { fieldStyle } from '../plain-language';
 import { z } from 'zod';
 import { parseEmployeeSkills } from '../control-plane/shared';
 import type { Store } from '../store';
@@ -78,7 +79,7 @@ async function generate<T>(rounds: ReadOnlyRounds, active: () => boolean, instru
   for (let attempt = 0; attempt < 2; attempt++) {
     let response: string;
     try {
-      response = await rounds.run('group', instruction + retry,
+      response = await rounds.run('group', instruction + '\n' + fieldStyle + retry,
         JSON.stringify(data), active, () => JSON.stringify(mock()), undefined, leadId ? { employeeId: leadId } : undefined);
     } catch {
       throw new RdError(ErrorCodes.not_ready, '组队模型暂不可用或权限已变化，请刷新后重试');

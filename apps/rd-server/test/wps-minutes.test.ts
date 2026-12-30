@@ -61,11 +61,28 @@ it('previews a group discussion privately and saves it for the requester only af
   expect(saved()).toHaveLength(0);
   const done = await conversation.handle(input(code));
   expect(done).toEqual([{ target: 'user', text: expect.stringContaining('需要补充导出测试') }]);
+  expect(done[0]!.text).toMatch(/决定先做异步导出[\s\S]*需要补充导出测试/u);
   expect(saved()).toMatchObject([{ source: 'wps_group', actions: [{ state: 'open' }] }]);
   expect(saved()[0]!.text).toMatch(/：决定先做异步导出\n.+：需要补充导出测试$/u);
   expect(chatDb.get('SELECT body,state FROM wps_minutes')).toEqual({ body: null, state: 'confirmed' });
   expect((await conversation.handle(input(code)))[0]!.text).toContain('确认码无效');
   expect(tasks()).toHaveLength(0);
+});
+
+it('summarizes a long meeting privately without shortening or losing saved action items', async () => {
+  const { conversation, input, history, saved, now } = await fixture();
+  const long = '需要核对' + '甲'.repeat(125) + '，禁止提交。';
+  history.mockResolvedValueOnce({ messages: ['决定保留老入口', '决定增加试用入口', '决定周五演示',
+    long, '待办二', '待办三', '待办四'].map((text, i) => ({ text, senderId: 'wps-alice', at: now - 15 + i })) });
+  const preview = await conversation.handle(input('整理纪要', group));
+  const replies = await conversation.handle(input('确认 ' + confirmationCode(preview)));
+  expect(replies).toHaveLength(1);
+  expect(replies[0]?.target).toBe('user');
+  const text = replies[0]!.text;
+  expect(text).toMatch(/3 件事[\s\S]+保留老入口[\s\S]+4 项待办[\s\S]+禁止提交[\s\S]+其余内容[\s\S]+noteId=/);
+  expect(text).not.toMatch(/周五演示|待办四/);
+  expect(saved()[0]?.actions).toHaveLength(4);
+  expect(saved()[0]?.summary.decisions).toHaveLength(3);
 });
 
 it('isolates group previews within a larger pilot and expires the draft on a roster change', async () => {

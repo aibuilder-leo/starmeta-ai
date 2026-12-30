@@ -30,7 +30,7 @@ type Delivery = { account_key: string; card_id: string; message_id: string; outc
 const groupReply = '请在与星伴的私聊中查看处理结果。';
 const groupAnswer = '已在私聊中回复你的问题。';
 const expired = '确认码无效、已过期或任务卡已更新。请在星伴查看任务卡或重新派活。';
-const expiredDraft = '草稿已过期，未启动工作项。请重新派活。';
+const expiredDraft = '草稿已过期，任务还没开始。请重新派活。';
 const cardMessage = /^card:(.+)$/u;
 const oneline = (value: string) => value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
 
@@ -137,7 +137,7 @@ export class WpsConversation {
       'SELECT * FROM wps_approval_messages WHERE account_key=? AND card_id=?', account, code);
     if (source && (input.chatType !== 'p2p' || !delivered || source !== delivered.message_id)) return [];
     if (delivered && delivered.outcome) {
-      const status = { confirmed: '该草稿已确认，不会重复启动工作项。', cancelled: '该草稿已取消，未启动工作项。', expired: expiredDraft };
+      const status = { confirmed: '你已确认过这张草稿，不会重复派活。', cancelled: '草稿已取消，任务没启动。', expired: expiredDraft };
       return [{ target: 'user', text: status[delivered.outcome] }];
     }
     let text: string;
@@ -174,11 +174,11 @@ export class WpsConversation {
       text = groupResult.privateText;
     }
     else if (input.chatType === 'group' && wpsDiscussionOnly(input.text)) {
-      text = '仅私聊答复，未创建工作项。\n' + await this.discuss(input, scope);
+      text = await this.discuss(input, scope) + '\n\n仅私聊回复，未创建工作项。';
     }
     else if (hints && !follow && !command.test(input.text) && wpsMentionIntent(input.text) !== 'question') {
       this.messages.take(scope.owner);
-      text = '已识别 ' + hints + ' 条 Galaxy 链接。仅登记线索，核验后按项目规则接单。';
+      text = '我记下了 ' + hints + ' 条 Galaxy 链接。核对卡片后，符合项目规则的才会接单。';
     }
     else if (minutes && question) {
       text = await minutes.answer(input, input.text, () => this.messages.take(scope.owner)) ?? await this.discuss(input, scope);
@@ -186,7 +186,7 @@ export class WpsConversation {
     else if (follow && !this.options.groups) text = '请在星伴工作台查看任务进度。';
     else if (!question && input.chatType === 'group' && this.options.groups) {
       const body = input.text.replace(command, '').trim();
-      if (!body) text = '请发送「派活 需求与验收条件」生成群协作任务草稿。';
+      if (!body) text = '请发「派活」加上需求和验收条件。我会先把草稿发给你确认。';
       else {
         groupResult = await this.options.groups.propose({ ...input, text: body }, scope);
         text = groupResult.privateText;
@@ -241,7 +241,7 @@ export class WpsConversation {
         resolve(event.data);
       });
     });
-    if (result.state !== 'completed' || !result.reply.trim()) return '本次回复未完成，请稍后重试。';
+    if (result.state !== 'completed' || !result.reply.trim()) return '刚才没能答完，请稍后重试。';
     return result.reply.length <= 5000 ? result.reply : result.reply.slice(0, 4900) + '\n…完整回复请在星伴「最近对话」中查看。';
   }
 
@@ -275,8 +275,8 @@ export class WpsConversation {
     let card = await cards.generate(ctx, body);
     this.authorize(input, 'dispatch');
     if (card.state === 'paused') return card.paused?.reason === 'invalid_output'
-      ? '未整理出完整的任务和验收条件，尚未派活。请补充预期结果后重新发送「派活 需求与验收条件」。'
-      : '暂时无法整理任务，尚未派活。请稍后重试。';
+      ? '还没派活。请补一句做成什么样算完成，再发「派活 需求与验收条件」。'
+      : '草稿没生成，尚未派活。请稍后重试。';
     if (card.state !== 'proposed' || !TaskCardAcceptance.safeParse(card.acceptance).success)
       return '此需求没有可确认的任务草稿，请在星伴查看或重新派活。';
     // A model may omit an assignment. Preselect only an unambiguous required role on a fresh draft.
@@ -295,7 +295,7 @@ export class WpsConversation {
     const preview = this.preview(card);
     if (card.assignments.some(a => !a.employeeId && (a.stage !== 'review' || a.problem))) {
       const origin = this.options.publicOrigin?.replace(/\/$/u, '');
-      return preview + '\n分工尚未就绪，请在星伴三栏工作台的「最近对话」中调整分工后再启动。' +
+      return preview + '\n还没选好执行人。请到星伴「最近对话」调整分工，再启动任务。' +
         (origin ? '\n' + origin + '/#/v3/chat/' + encodeURIComponent(card.chatId) + '?shell=3' : '');
     }
     const now = Date.now();
@@ -307,7 +307,7 @@ export class WpsConversation {
     const row = chatDb.get<{ code: string }>('SELECT code FROM wps_proposals WHERE card_id=? AND version=? AND origin=?',
       card.id, card.version, scope.origin);
     if (!row) return expired;
-    return { approvalCode: row.code, privateText: preview + '\n请本人在 30 分钟内回复「确认 ' + row.code + '」启动，或回复「取消 ' + row.code + '」放弃。' };
+    return { approvalCode: row.code, privateText: preview + '\n请在 30 分钟内回复「确认 ' + row.code + '」启动，或回复「取消 ' + row.code + '」放弃。' };
   }
 
   private async decide(input: Input, scope: Scope, code: string, confirm: boolean): Promise<WpsGroupResult> {
@@ -320,14 +320,14 @@ export class WpsConversation {
         AND c.project_id=? AND c.owner=?`,
       scope.account, code, scope.origin, input.chatType, input.projectId, scope.owner);
     if (!row) return { privateText: expired };
-    if (row.state === 'started') return { privateText: '该草稿已确认，不会重复启动工作项。', outcome: 'confirmed' };
-    if (row.state === 'dismissed') return { privateText: '该草稿已取消，未启动工作项。', outcome: 'cancelled' };
+    if (row.state === 'started') return { privateText: '你已确认过这张草稿，不会重复派活。', outcome: 'confirmed' };
+    if (row.state === 'dismissed') return { privateText: '草稿已取消，任务没启动。', outcome: 'cancelled' };
     if (row.expires_at <= Date.now()) return { privateText: expiredDraft, outcome: 'expired' };
     if (row.state !== 'proposed' || row.version !== row.current_version) return { privateText: expired, outcome: 'expired' };
     const ctx = this.context(input, scope, row.chat_id);
     if (!confirm) {
       await cards.dismiss(ctx, row.card_id, row.version);
-      return { privateText: '已取消任务草稿，未启动工作项。', outcome: 'cancelled' };
+      return { privateText: '草稿已取消，任务没启动。', outcome: 'cancelled' };
     }
     const guard = () => {
       this.authorize(input, 'dispatch');
@@ -340,7 +340,7 @@ export class WpsConversation {
     this.authorize(input, 'read');
     const task = store.mustTask(result.taskId);
     const number = task.public_number || task.id;
-    return { outcome: 'confirmed', privateText: '工作项 ' + number + ' 已创建，后续审批和验收请在星伴处理。' +
+    return { outcome: 'confirmed', privateText: '工作项 ' + number + ' 已创建。请在星伴查看进度、审批和验收。' +
       (publicOrigin ? '\n' + publicOrigin.replace(/\/$/u, '') + '/#/v3/w/' + encodeURIComponent(number) : '') };
   }
 }

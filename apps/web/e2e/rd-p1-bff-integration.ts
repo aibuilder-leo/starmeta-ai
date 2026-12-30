@@ -74,23 +74,23 @@ async function verifyLearning(server: OpenedServer, owner: Page, withMemory: boo
   const profile = owner.getByRole('region', { name: '员工档案' });
   const tab = profile.getByRole('button', { name: '成长', exact: true });
   await tab.click();
-  await expect(profile.getByRole('region', { name: '成长证据' })).toContainText(withMemory ? '同因 2' : '未关联经验 2');
+  await expect(profile.getByRole('region', { name: '成长证据' })).toContainText(withMemory ? '同一原因 2' : '未关联经验 2');
   const proposal = profile.getByRole('article').filter({ hasText: reason });
   const inspect = proposal.getByRole('button', { name: new RegExp(reason) });
   await inspect.click();
-  await expect(proposal).toContainText('2 个主工作项');
-  await expect(proposal).toContainText('已记录 18 分钟，覆盖 1/2 个主工作项');
+  await expect(proposal).toContainText('2 项主任务');
+  await expect(proposal).toContainText('2 项任务中，有 1 项记录了人工补救用时，共 18 分钟。');
   await proposal.getByRole('button', { name: '标为待练习' }).click();
   await expect(proposal.getByText('待练习', { exact: true })).toBeVisible();
-  const preparation = proposal.getByText(withMemory ? '核对经验选入与封存检查' : '配对回放与封存检查');
+  const preparation = proposal.getByText(withMemory ? '检查经验选得对不对，准备独立考题' : '对照修复前后的结果，准备独立考题');
   await preparation.click();
   if (withMemory) {
     const recall = proposal.getByRole('region', { name: '公开练习的本地检索' });
     await expect(recall).toContainText('经验 v1');
     await expect(recall).toContainText('第 2 题 · 排除题');
-    await expect(recall).toContainText('仍选入');
+    await expect(recall).toContainText('不适用，却选中了');
   } else {
-    await expect(proposal).toContainText('暂无可配对的独立验证记录');
+    await expect(proposal).toContainText('还缺少能对照的独立验证记录');
   }
   const form = proposal.getByRole('form', { name: '封存独立检查' });
   const hidden = '同一租户弱网下重试整批上传';

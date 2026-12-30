@@ -53,7 +53,6 @@ function taskSummary(evidence: PersonalItem['evidence']) {
   };
 }
 
-// Keep the existing response shape. Never store a second copy of task evidence in private notes.
 function present(item: PersonalItem): PersonalItem {
   if (hasPersonalMaterial(item.source)) return item;
   return { ...item, discovery: taskSummary(item.evidence) };
@@ -294,9 +293,9 @@ export class PersonalAgent {
     entry.failures = 0;
     item.evidence = proof;
     if (before?.fingerprint !== proof.fingerprint) {
-      const change = before?.deliveryVersion !== proof.deliveryVersion ? '交付版本已变化，请以新版本依据为准' : '工作项依据已变化，核对结果与答复草稿已更新';
+      const change = before?.deliveryVersion !== proof.deliveryVersion ? '任务版本变了，请按当前版本核对' : '任务记录有变化，已更新核对结果和回复草稿';
       record(item, iso(now), change, automatic);
-    } else if (!automatic) record(item, iso(now), '已核对，暂无新依据');
+    } else if (!automatic) record(item, iso(now), '刚核对过，任务记录没有变化');
   }
 
   async command(viewer: PersonalViewer, id: string, command: PersonalCommand) {

@@ -1,3 +1,4 @@
+import { replyStyle } from '../plain-language';
 import { deliveryReceipt } from './meeting-receipts';
 import { randomUUID } from 'node:crypto';
 import { ErrorCodes, MeetingAction, MeetingActionOwner, MeetingNote, MeetingSummary, RdError, requestHash,
@@ -23,6 +24,10 @@ const NOTES = `SELECT n.*,s.kind AS source,EXISTS(SELECT 1 FROM meeting_knowledg
   FROM visible_meeting_notes n LEFT JOIN meeting_note_sources s ON s.note_id=n.id`;
 const looseDetail = z.object({ text: z.string(), owner: z.string().nullish(), due: z.string().nullish() });
 const instructions = '整理会议。只输出 JSON 对象，discussion 讨论要点、decisions 已决定事项、todos 待办、candidates 研发需求候选。每项是至多16条、每条不超过500字的字符串数组。无依据时用空数组。' +
+  '先写会上明确做出的决定。同一结论只写一次，把条件和结果写在一起。建议、风险和没定的事只放进 discussion，不能把假设写成已经发生的故障。' +
+  'candidates 只放能单独交给研发的具体改动。用一两句短话写清改什么、什么情况下会怎样、什么不能变。同一结果只说一次，不堆同义句。保留明确说过的例外和限制，因为转任务时只会带入这一条。' +
+  '同一需求有概括和具体分工时，以具体分工为准，不要再列一个笼统的总任务。有明确负责人的开发也放在 candidates，姓名写在 details 的 owner 里，不要在动作前重复姓名。' +
+  'todos 只放约定要做的其他事情，如请谁确认、准备资料和人工复测。不要和 candidates 重复。不要把其他排期自动列为本次任务。' +
   '另加 details 数组，为有明确负责人或截止时间的 todos、candidates 条目给出 {text, owner, due}：text 与条目原文完全一致，owner 是原文出现的人名，due 是 YYYY-MM-DD（按 date 换算相对日期）。没有明说的填 null，不要推测。';
 
 function mockSummary(text: string): MeetingSummary & { details: Detail[] } {
@@ -95,7 +100,7 @@ export class MeetingNotes {
     const hits = searchMeetingKnowledge(this.db, projectId, question, userId);
     if (!hits.length) return;
     admit();
-    const text = await this.rounds.run('group', '简短回答项目群中提出的问题。' + groupMeetingContext(hits),
+    const text = await this.rounds.run('group', replyStyle + '\n根据下方纪要回答群里的问题，先说已经决定的事，再说还有哪些没定。' + groupMeetingContext(hits),
       question, active, () => '本地模拟 · ' + hits[0]!.text + ' [纪要1]');
     return { text, hits };
   }

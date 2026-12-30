@@ -33,7 +33,7 @@ function Briefing({ item }: { item: PersonalItem }) {
   const claim = findings.find(f => f.kind === 'claim' && f.source === 'text')
     ?? findings.find(f => f.kind === 'conflict' || f.kind === 'claim');
   const withdrawal = findings.some(f => f.kind === 'withdrawal');
-  const cue = withdrawal ? '近期材料提到撤回，请先核对原安排是否仍然有效。' + (evidence?.summary ?? '')
+  const cue = withdrawal ? '有人提到撤回，请先确认原来的安排还算不算数。' + (evidence?.summary ?? '')
     : claim && evidence ? (claim.source === 'previous' ? '上次的条件' : '会上提到的说法') +
       '“' + claim.quote.slice(0,90) + (claim.quote.length > 90 ? '…' : '') + '”需要对照所选工作项。' +
       evidence.summary
@@ -43,14 +43,14 @@ function Briefing({ item }: { item: PersonalItem }) {
   const waiting = findings.some(f => f.kind === 'waiting');
   const gap = evidence?.checks.find(check => /^【未(验证|通过)】/u.test(check));
   const next = state === 'watching'
-    ? (item.meeting ? '核对会议行动项' : item.task ? '核对所选工作项或提醒' : '仅站内提醒') + '，下次在 ' + stamp(item.nextCheckAt) + '，截止 ' + stamp(item.dueAt)
+    ? (item.meeting ? '核对会议行动项' : item.task ? '检查任务或发送站内提醒' : '仅站内提醒') + '，下次在 ' + stamp(item.nextCheckAt) + '，截止 ' + stamp(item.dueAt)
     : finished(item) ? '已结束，不再检查或提醒。'
     : '未开启持续检查或提醒，需要时重新设置。';
   const recap = [
     '本次结果　' + (outcome || (state === 'stopped' ? '本人停止了跟进。' : '尚未记录最终决定。')),
     item.meeting ? '行动项　' + item.source.text + ' · ' + item.meeting.status : '',
     evidence ? '工作项　' + evidence.summary : item.meeting ? '' : hasPersonalMaterial(item.source) ? '核对范围　仅个人材料，未读取项目。' : '当前没有关联工作项。',
-    withdrawal ? '安排有变　请先确认是否继续。' : commitment ? '本人承诺　需核对约定的期限、交付物与实际答复。' : '',
+    withdrawal ? '安排有变　请先确认是否继续。' : commitment ? '我的承诺　核对答应了什么、何时交付、实际怎么答复。' : '',
     waiting ? '等他人　确认对方是否已提供约定的材料。' : '',
     !finished(item) && !withdrawal && (gap || claim?.next || discovery.checklist[0])
       ? '待核实　' + (gap || claim?.next || discovery.checklist[0]) : '',
@@ -190,7 +190,7 @@ function ActionForm({ item, projects, run, action, close, paused, busy }: Detail
     {action === 'resolve' && <label>最终结果
       <textarea rows={4} required maxLength={max} value={text} onChange={e => setText(e.target.value)}
         placeholder="例如，已回复同事，决定延后演示。"/>
-      <small>记为已解决并停止跟进。不会替你发送答复或验收工作项。</small>
+      <small>标记解决后，助理会停止跟进。不会替你回复或验收任务。</small>
     </label>}
     {action === 'stop' && <p>停止后将不再检查或提醒，此事项不能恢复。项目工作项不受影响。</p>}
     {action === 'unlink' && <p>解除与 {item.task?.publicNumber} 的关联，清除工作项依据并停止检查和提醒，保留你的个人材料。</p>}
@@ -222,7 +222,7 @@ function Controls(props: DetailProps) {
       {item.remindAt && <p>提前提醒 {stamp(item.remindAt)}</p>}
       <p className="pa-small">{item.task || item.meeting ? '下次检查或提醒 ' + stamp(item.nextCheckAt) : '只作站内提醒，等待你补充材料。'}</p>
     </div> : <p className="pa-muted">{{
-      once: item.task ? '仅核对了这一次，尚未开启持续跟进。' : '尚未关联工作项，可设置提醒或补充材料。',
+      once: item.task ? '只查了这一次。要继续跟进，请设置时间。' : '还没关联任务。你可以设提醒或补充材料。',
       paused: '已暂停检查和提醒，恢复前请确认截止时间。',
       expired: '已到截止时间，需要继续时请重新设置。',
       revoked: '原工作项授权已失效，相关依据已移除。',
@@ -283,7 +283,7 @@ export function Detail(props: DetailProps) {
         {item.evidence && <Evidence key={item.evidence.fingerprint} evidence={item.evidence}/>}
         {material && <section className="pa-section">
           <h3>材料核对</h3>
-          {item.evidence && <p className="pa-small">以下只整理你提供的材料。交付和验收状态以上方工作项依据为准。</p>}
+          {item.evidence && <p className="pa-small">下面是你提供的材料。任务有没有交付、验收，请看上面的记录。</p>}
           {(item.evidence || discovery.findings.some(f => f.kind === 'withdrawal')) && <p className="pa-pre">{discovery.summary}</p>}
           <details>
             <summary>查看原始材料</summary>

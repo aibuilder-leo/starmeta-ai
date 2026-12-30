@@ -58,7 +58,7 @@ function Review({ user, projectName, projectId, employeeId, memoryId, version, r
         if (memory.currentActorId !== user || memory.id !== memoryId || memory.state !== state || (version !== undefined && memory.version !== version) ||
             memory.purgePending || !memory.text || (revision && memory.revision !== revision) ||
             (sourceTaskId && (memory.scope !== 'project' || memory.sourceTaskId !== sourceTaskId))) {
-          setProblem('记忆或访问权限已变化，请刷新后重新核对。');
+          setProblem('内容或权限已变化，请刷新后重新核对。');
         } else setDetail(memory);
       })
       .catch(() => { if (!controller.signal.aborted) setProblem('暂时无法读取这条记忆，请刷新后重新核对。'); });
@@ -84,7 +84,7 @@ function Review({ user, projectName, projectId, employeeId, memoryId, version, r
       } catch (error) {
         if (!active.current) return;
         setProblem(error instanceof RdApiError && [401, 403, 404, 409].includes(error.status)
-          ? '记忆或访问权限已变化，请刷新后重新核对。' : '无法确认保存结果，请刷新查看最新状态。');
+          ? '内容或权限已变化，请刷新后重新核对。' : '无法确认保存结果，请刷新查看最新状态。');
       }
     });
   }
@@ -104,7 +104,7 @@ function Review({ user, projectName, projectId, employeeId, memoryId, version, r
             {detail.cloudSync && <CloudSync sync={detail.cloudSync} projectId={projectId} memoryId={memoryId}
               version={detail.version} revision={detail.revision} disabled={busy} />}
             {!detail.canConfirm && !detail.canForget ? <p>仅项目负责人和审批人可以处理这条记忆。</p>
-              : detail.requiresConflictReview ? <p>这条建议与现有记忆冲突。请在员工档案的「记忆」页对照新旧内容，选择保留哪一条。</p> : <>
+              : detail.requiresConflictReview ? <p>这条建议和之前的记忆不一致。请到员工档案的「记忆」页，选一条保留。</p> : <>
               <p>{pending ? '确认后，新任务可以使用这条记忆。' : '遗忘后，新任务将不再使用这条记忆。'}已启动的任务不受影响。</p>
               {!pending && <p>由这条记忆生成的专属技能也将退出新任务。</p>}
               <div className="acts">

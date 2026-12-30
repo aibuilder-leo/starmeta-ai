@@ -123,7 +123,7 @@ function Next({idea,report,cited,task,onDraft,links,current,disabled}:IdeaProps 
       {options[action]}
       {action!=='verify'&&verify}{action!=='goal'&&goal}{action!=='task'&&draft}
     </div>
-    <small>{!verify&&action==='verify'?'可展开上方的证据和反例进行核对。':''}采纳不会派工，选择后仍需确认。</small>
+    <small>{!verify&&action==='verify'?'展开上方内容可查看依据和反例。':''}采纳只记录决定，派活还要单独确认。</small>
   </div>;
 }
 
@@ -195,7 +195,7 @@ export function DiscoveryFindings({ reports, select, ...props }: Props) {
         <button key={k} aria-pressed={tab === k} onClick={() => show(k)}>{tabs[k]}</button>)}
     </div>
     {tab === 'sources' ? <SourceList report={report}/> : !visible.length ?
-      <p role="status">{!report.ideas.length ? '现有证据不足以形成建议，可查看本轮资料和信息缺口。' : '此分类暂无建议。'}</p>
+      <p role="status">{!report.ideas.length ? '这次查到的资料还不够，暂时给不出建议。可以查看已查的来源和还缺的资料。' : '此分类暂无建议。'}</p>
       : visible.map(idea => {
         const cited = idea.evidence.flatMap(id => signals.get(id) ?? []);
         const projects = report.projects.filter(p => cited.some(s => s.projectId === p.id));

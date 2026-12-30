@@ -168,7 +168,7 @@ it('validates model output, previews the sole eligible developer and leaves ambi
   expect(ambiguous[0]!.text).not.toContain('「确认 ');
   model.acceptance = [];
   const incomplete = await conversation.handle(input('派活 修复页面'));
-  expect(incomplete[0]!.text).toContain('补充预期结果');
+  expect(incomplete[0]!.text).toContain('请补一句做成什么样算完成');
   expect(incomplete[0]!.text).not.toContain('「确认 ');
   expect(tasks()).toHaveLength(0);
 });

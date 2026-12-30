@@ -134,8 +134,8 @@ export function Intake({ projects, initial, existing, submit, resume, busy, erro
         {!initial && !Object.values(source).some(Boolean) && <button type="button" className="pa-text" onClick={() => setSource({ ...blank, ...sample })}>
           <WorkspaceIcon name="write" size={15}/>填入示例</button>}
       </div>
-      <p className="pa-muted">{draft ? '这是主动探索的建议草稿。请先核对内容，点击「核对一次」后才会提交给助理。' :
-        '贴一段讨论，或选一个工作项。我会找出待核实的说法，准备下一步和答复草稿。'}</p>
+      <p className="pa-muted">{draft ? '这是主动探索写的草稿。看过后，点「核对一次」交给助理。' :
+        '贴一段讨论，或选一项任务。我会帮你找出哪些事还没定，再拟一条回复。'}</p>
       {initial && <TaskPicker projects={projects} initial={initial} onPick={pick}/>}
       {quick && <section className="pa-draft pa-quick-watch" aria-label="核对方式">
         {watching ? <a className="pa-text" href={assistantLink(watching.id)}>已在跟进，查看原事项或改期</a> : <>
@@ -143,7 +143,7 @@ export function Intake({ projects, initial, existing, submit, resume, busy, erro
             <input type="datetime-local" value={due} onChange={e=>setDue(e.target.value)}/>
           </label>
           {!validEnd && <span role="alert">请选择未来一年内的有效时间。</span>}
-          <p className="pa-small">确认后立即核对，交付版本或验收依据变化时在「我的助理」提醒你。约每 30 分钟复查，随时可停。</p>
+          <p className="pa-small">确认后先查一次，之后约每 30 分钟查一次。交付版本或验收记录变了，「我的助理」会提醒你。随时可以停。</p>
           {reuse && <p>将继续已有事项「{reuse.title}」，保留原材料。</p>}
         </>}
         <div className="pa-row pa-submit">

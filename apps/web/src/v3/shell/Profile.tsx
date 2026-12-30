@@ -139,7 +139,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       {reasonsTotal ? stats!.failureReasons.map((item) => <div key={item.code} className="fail-r"><span>{reasonLabel[item.code] ?? item.code}</span>
         <div className="meter sm"><i style={{ width: `${Math.round(item.count / reasonsTotal * 100)}%`, background: 'var(--warn)' }} /></div><span className="tiny">{item.count}</span></div>)
         : <div className="tiny">{`近 ${stats?.windowDays ?? 30} 天没有失败或返工。`}</div>}
-      <div className="tip">原因来自平台记录（验证失败、超出计划范围、退回意见），不是员工自述。</div>
+      <div className="tip">原因来自验证记录、计划外改动和退回意见。</div>
     </>}
     {tab === 'growth' && <>
       {section && <><div className="grp-t">能力画像 <span>{metricWindow}</span></div>
@@ -156,14 +156,14 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       {section && <div className="grp-t">待你决定的改进</div>}
       {/* 主区成长页用同一份数据展示提议和配置版本：采纳后版本与回退立即更新。 */}
       <PrivateSkills id={employee.id} settings={section ? 'both' : false} onVersion={version => setEmployee({ ...employee, version })}
-        {...(section ? { emptyHint: '暂时没有待你决定的改进。员工复盘出可复用的做法后会在这里提议，采纳后生成新的配置版本，可以回退。' } : {})} />
+        {...(section ? { emptyHint: '还没有改进建议。员工复盘后会在这里提出建议。采纳后会生成一版新配置，随时可以回退。' } : {})} />
       {stats && <><div className="stage-bar">{STAGES.map((name, i) => <div key={name} className={'sb' + (i < stage ? ' done' : i === stage ? ' cur' : '')}><i /><span>{name}</span></div>)}</div>
       <div className="tiny" style={{ margin: '6px 0 2px' }}>
         {stage === 3 ? '已达到资深阶段' : `下一阶段「${STAGES[stage + 1]}」 · 近 ${stats.windowDays} 天完成 ${done}/${target} 件`}
         {stage < 3 && rate > 0 && <div>一次通过率需达 {rate}% · {firstPass == null ? ratioNote(reviewed,'暂无数据') : metricWindow + ' ' + pct(firstPass)}</div>}
       </div>
       <div className="meter"><i style={{ width: `${Math.round(xp * 100)}%` }} /></div>
-      <div className="tiny">阶段按完成量与首次审阅结果估算，仅供参考，不改变权限。具体改进是否有效仍需验证。</div>
+      <div className="tiny">阶段按完成量和首次审阅结果估算，不影响权限。改进有没有用，还要看后续任务。</div>
       <TrialBlock stats={stats} />
       <div className="grp-t">复盘与成长</div>
       {feed.some(item => item.memory?.state === 'proposed') && <div className="tip">建议经确认后才会生效。「仅记录」的内容保留在复盘中。</div>}
@@ -179,7 +179,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       }) : <div className="empty">完成任务后，可以在这里查看复盘建议和返工记录。</div>}</div></>}
     </>}
     {tab === 'memory' && <>
-      {section && <div className="tip">项目约定和可复用的做法经确认后才会带入新任务。选入次数按主工作项去重。一次性的答案和私聊不会记入项目经验。</div>}
+      {section && <div className="tip">你确认过的约定和做法，新任务才能参考。同一项主任务只算一次。临时答复和私聊不会写进项目经验。</div>}
       {!scope && !oidcMode && !overview?.preview && stats?.evolution?.map(item =>
         item.type === 'conflict' && item.projectId && item.memory && item.conflict &&
           <MemoryConflict key={item.memory.id} projectId={item.projectId} memoryId={item.memory.id} version={item.memory.version}
@@ -204,7 +204,7 @@ export function Profile({ employee: initial, drill, canManage = false, record, o
       })}
       {skillError && <div className="tiny" role="alert" style={{ color: 'var(--err)' }}>{skillError}</div>}
       {!canManage && <div className="tiny">你没有修改这名员工能力范围的权限。</div>}
-      <div className="tip">能力开关决定它能做什么，实际权限还受项目权限和平台规则约束；改动只对新任务生效。</div>
+      <div className="tip">开关只影响新任务。即使打开，员工也只能在项目和平台允许的范围内操作。</div>
     </>}
   </>;
 }
@@ -261,7 +261,7 @@ function PrivateSkills({ id, settings, onVersion, emptyHint }: { id: string; set
     {showProposals && !data.proposals.length && emptyHint && <div className="tiny">{emptyHint}</div>}
     {showProposals && data.proposals.map(item => <div className="mi" key={item.id}>
       <b>技能提议 · {markdownText(item.title)}</b><p>{item.skillDraft.entrypoint}</p><div className="tiny"><TaskText text={item.rationale}/></div>
-      {item.sourceMemory && <div className="tiny">来自经验第 {item.sourceMemory.revision} 版。来源被纠正、遗忘或清除后，这项技能将退出新任务。</div>}
+      {item.sourceMemory && <div className="tiny">来自经验第 {item.sourceMemory.revision} 版。原经验更正、遗忘或清除后，新任务就不再使用这项技能。</div>}
       <div className="acts"><a className="btn sm" href={'#/v3/g/' + encodeURIComponent(item.evidence)}>查看来源</a>
         <button type="button" className="btn sm ink" disabled={busy} onClick={() => void decide('adopt',item.id)}>采纳</button>
         <button type="button" className="btn sm" disabled={busy} onClick={() => void decide('ignore',item.id)}>忽略</button></div>

@@ -1930,7 +1930,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
       const next = transitionTask(task.state, task.wait_reason, 'publish_plan', task.autonomy_policy);
       deps.store.systemPatch(task.id, { state: next.state, wait_reason: next.waitReason, plan_version_id: plan.id });
       gates.checkpoint(deps, deps.store.mustTask(task.id), run.id, 'plan_published', 0, plan.plan_hash);
-      deps.store.event({ taskId: task.id, runId: run.id, type: 'plan.published', payload: { planId: plan.id, planHash: plan.plan_hash, summary: '计划已公示，按计划执行', riskyActions: extras.riskyActions, assumptions: extras.assumptions } });
+      deps.store.event({ taskId: task.id, runId: run.id, type: 'plan.published', payload: { planId: plan.id, planHash: plan.plan_hash, summary: `计划分 ${draft.stages.length} 步，按 ${draft.acceptance.length} 项条件验收。`, riskyActions: extras.riskyActions, assumptions: extras.assumptions } });
       if (extras.children.length) {
         deps.store.convertToTree(task.id);
         const share = Math.max(1, Math.floor((budget.maxWallMs - budget.spentMs) / (extras.children.length + 1)));
@@ -2190,7 +2190,7 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
           // 拒绝后候选作废（保留拒绝记录），沙箱不在此处回收，供返工。
           deps.store.putArtifact({ taskId: fresh.id, deliveryVersion: fresh.delivery_version || 1, kind: 'candidate_rejected', path: '',
             sha256: '', baseSha: fresh.base_sha!, data: { claimedSha, reason: error.message } });
-          deps.store.event({ taskId: fresh.id, runId: run.id, type: 'candidate.rejected', payload: { claimedSha, summary: '候选被拒绝，候选作废；沙箱保留供返工' } });
+          deps.store.event({ taskId: fresh.id, runId: run.id, type: 'candidate.rejected', payload: { claimedSha, summary: '这版改动未获批准，已作废。工作环境已保留，可以返工。' } });
           deps.store.audit('candidate.rejected', '候选检测未获批准，候选作废，沙箱保留供返工', { taskId: fresh.id });
         }
         throw error;

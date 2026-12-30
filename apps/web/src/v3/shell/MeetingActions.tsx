@@ -66,7 +66,7 @@ export function MeetingActions({ actions, canEdit, drafting, onChanged, onTask, 
 }) {
   const { done, total, overdue } = meetingProgress(actions, localDate());
   return <section className="card note-actions" aria-label="行动项"><h3>{people.assigned ? '派给我的行动项' : '行动项'} {total > 0 && <small>{done}/{total} 已完成{overdue > 0 && ` · ${overdue} 逾期`}</small>}</h3>
-    {actions.length ? <><p className="tip">{people.assigned ? '认领后可改期、提交结果，由发起人验收。' : '指派后由负责人认领和提交结果，你验收后才计为完成。转任务时只带入选中的条目。'}</p>
+    {actions.length ? <><p className="tip">{people.assigned ? '认领后，你可以改期或提交结果。发起人负责验收。' : '对方认领并提交结果，你验收后才算完成。转成任务时，只带入你选中的内容。'}</p>
       <ul className="meeting-actions">{actions.map(action => <Item key={action.id + action.version} {...people} {...{ action, canEdit, drafting, onChanged, onTask }} />)}</ul></>
       : <div className="empty">未提及</div>}
   </section>;

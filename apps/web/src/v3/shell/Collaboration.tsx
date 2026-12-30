@@ -196,7 +196,7 @@ export function ManualGroup({ id, employees, edit, groupProjects, meetings, user
       {!items.length && (canDispatch && lead ? <div className="group-welcome">
         {smart ? <AssistantMark/> : <EmpAv employee={lead} lg />}
         <h2>{organizer}负责协调开发和交付</h2>
-        <p>点「提需求」或输入 /do，发送后由主 Agent 自动分工、开发和交付。普通消息只用于讨论。</p>
+        <p>普通消息只讨论。要开工，点「提需求」或输入 /do，发出后由 SkyCoder 组队分工。</p>
       </div> : <div className="empty">{group ? '在这里讨论需求，点名邀请员工发言。' : error || '正在读取…'}</div>)}
       {group && !!previous.length &&
         <details className="group-previous"><summary>查看更早的待确认需求</summary>
@@ -412,13 +412,13 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
         onTask={(action, design) => void draft.create(project.id, action.text, design, action.id)} />}
       {(Object.keys(labels) as (keyof typeof labels)[]).filter(key => key !== 'decisions' && (!selected.actions || key === 'discussion') && selected.summary[key].length > 0)
         .map(key => <section key={key} className="notes-points"><h3>{labels[key]}</h3>
-        {key === 'candidates' && <p className="tip">只整理所选条目。请在任务卡核对验收条件和交付范围，确认后再开始。</p>}
+        {key === 'candidates' && <p className="tip">只把选中的内容写进任务卡。请核对交什么、怎么验，确认后才开工。</p>}
         <ul>{selected.summary[key].map((row, i) => <li key={i}>{row}
           {key === 'candidates' && <div className="acts"><button className="btn sm" disabled={draft.busy} onClick={() => void draft.create(project.id, row)}>整理成任务</button>
             <button className="btn sm" disabled={draft.busy} onClick={() => void draft.create(project.id, row, true)}>生成技术方案草稿</button></div>}</li>)}</ul>
       </section>)}
       {!selected.actions?.length && !Object.values(selected.summary).some(entries => entries.length) &&
-        <p className="tip">尚未提取到讨论要点或行动项，可以切换到会议原文查看。</p>}
+        <p className="tip">没整理出要点或待办。可以切换到会议原文核对。</p>}
       </MeetingReader>}
       {(error || draft.error) && <p role="alert">{error || draft.error} <button className="btn sm" onClick={load}>重试</button></p>}
     </div></div></main>
@@ -430,7 +430,7 @@ export function Meetings({ project, noteId, fromGroup, onBack, wps, ...side }: S
       {!notes.length && !fromGroup && noteId === undefined && <div className="empty">暂无纪要</div>}
       {deleting&&<div className="notes-trash-confirm" role="group" aria-label="确认删除">
         <strong>删除「{deleting.title}」？</strong>
-        <p>移到回收站，撤回摘录并停止个人跟进。已创建的任务不受影响。</p>
+        <p>移到回收站会撤回摘录、停止个人跟进。已创建的任务不受影响。</p>
         <div className="notes-bar"><button className="btn sm" disabled={changing} onClick={()=>{setDeleting(undefined);setTrashError('');}}>取消</button>
         <button className="btn sm ink" disabled={changing} onClick={()=>void changeTrash(deleting.id,true)}>移到回收站</button></div>
       </div>}

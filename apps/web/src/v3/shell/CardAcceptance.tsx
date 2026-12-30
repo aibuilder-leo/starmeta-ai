@@ -63,9 +63,9 @@ export function CardAcceptance({ initial, stale, busy, onCancel, onSave }: EditP
     }}>＋ 添加条件</button>
     {code && <label className="diff-only">
       <input type="checkbox" checked={diffOnly} disabled={busy || initial.diffOnlyRequired} onChange={event => setDiffOnly(event.target.checked)} />
-      <span><strong>仅交付代码差异</strong><small>{initial.reportSource ? '按已验收的报告跟进，只交付差异。' : initial.diffOnlyRequired ? '独立工作区未连接上游仓库，不能推送或创建合并请求。' : '不推送分支，不创建合并请求。启动后无法放宽。'}</small></span>
+      <span><strong>仅交付代码差异</strong><small>{initial.reportSource ? '按已验收的报告跟进，只交付差异。' : initial.diffOnlyRequired ? '这个工作区没连远程仓库，不能推送或创建合并请求。' : '只交付改动，不推送分支或创建合并请求。开工后不能取消这项限制。'}</small></span>
     </label>}
-    {initial.diffOnly && !diffOnly && <p role="alert">保存后将撤销仅交付差异的限制。项目权限和审批允许时，员工可以推送分支或创建合并请求。</p>}
+    {initial.diffOnly && !diffOnly && <p role="alert">保存后，如果项目允许且审批通过，员工就能推送分支或创建合并请求。</p>}
     {stale && <div role="alert">任务卡已更新。请复制要保留的内容，取消后重新核对。</div>}
     <div className="acts"><button type="submit" className="btn ink" disabled={busy || stale || !valid}>{busy ? '保存中…' : '保存验收'}</button>
       <button type="button" className="btn" disabled={busy} onClick={onCancel}>取消</button></div>

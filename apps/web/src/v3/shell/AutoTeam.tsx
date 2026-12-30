@@ -26,7 +26,7 @@ export function teamDelivery(project: Project | undefined, diffOnly: boolean) {
   const delivery = diffOnly ? '仅交付差异，不推送或提 PR。' :
     project?.codeHostKind === 'github' && repo && /^[\w.-]+\/[\w.-]+$/u.test(repo)
       ? '验证通过后自动向 ' + repo + ' 推送分支并创建 PR。'
-      : '已授权仓库按项目设置推送分支并创建 PR，独立工作区仅交付差异。';
+      : '已授权的仓库可按项目设置推送分支、创建 PR。独立工作区只交付改动。';
   return (project?.parallel?.enabled === false ? '项目已关闭并行开发，由主 Agent 独立实现。' : '') +
     delivery + '保留风险审批和最终验收。';
 }
@@ -95,9 +95,9 @@ export function useAutoTeam(access: TeamAccess, draft: ReturnType<typeof useChat
         update(); onChat?.(); draft.insert(text);
       }}>仅聊天</button>
     </div>
-    <div role="status">{!available ? (lead ? '这名员工暂无你可派活的就绪开发项目。' : '请选择可派活且已启用群组的项目。')
+    <div role="status">{!available ? (lead ? '目前没有你能交给这名员工开发的项目。' : '请选择已开启群组且你能派活的项目。')
       : sending ? 'SkyCoder 正在建群和分工，启动后将打开开发群…'
-      : <>发送后自动建群并开工。仅本条需求会带入群，项目成员可按权限查看任务。{teamDelivery(project, diffOnly)}</>}</div>
+      : <>发送后就会建群开工。群里只带入这条需求，有权限的项目成员可查看任务。{teamDelivery(project, diffOnly)}</>}</div>
     {available && <label className="group-diff"><input type="checkbox" disabled={sending || restricted} checked={diffOnly}
       onChange={e => update({ enabled, diffOnly: e.target.checked })} />仅交付代码差异{restricted && '（按本条要求）'}</label>}
     {error && <div role="alert">{error} <button type="button" className="btn sm" disabled={blocked || sending} onClick={() => void start()}>重试</button></div>}

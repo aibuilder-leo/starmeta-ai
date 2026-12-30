@@ -34,7 +34,7 @@ export function HostedMeetings({projectId}:{projectId:string}){
   return <section className="notes-inbox" aria-label="我主持的 WPS 会议">
     <div className="notes-bar"><h3><WorkspaceIcon name="note" size={17}/>我主持的 WPS 会议</h3>
       <WpsConnector compact onStatus={setConnection}/></div>
-    <p className="tip">{primaryOnly?'可以查询你主持的会议。需要个人授权的转写，请到线上工作台整理。':'每场确认后才读取转写，由模型整理，仅本人可见。'}</p>
+    <p className="tip">{primaryOnly?'这里能查你主持的会。如果转写需要你授权，请到线上工作台整理。':'你选中并确认后，模型才会读取这场会议的转写。整理结果只有你能看。'}</p>
     <div className="notes-bar"><select value={range} aria-label="查询范围" disabled={!!busy} onChange={e=>{reset();setRange(e.target.value as WpsHostedRequest['range']);}}>
       <option value="week">近 7 天</option><option value="month">近 30 天</option><option value="year">近一年</option><option value="calendar">指定月份</option>
     </select>

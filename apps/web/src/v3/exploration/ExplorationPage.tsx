@@ -14,7 +14,7 @@ type Commands = (cmd: ExplorationCommand) => Promise<boolean>;
 const endpoint = (id: string) => '/api/projects/' + encodeURIComponent(id) + '/exploration';
 const phaseTitle: Record<ExplorationPhase, string> = {
   idle: '尚未开始', queued: '等待 SkyCoder 接手', collecting: '核对迭代记录和公开资料', reading: 'SkyCoder 正在选择和阅读源码',
-  reviewing: '整理建议并核对引用', checking: '补读上下文，检查反例', completed: '已完成', failed: '本轮未完成', paused: '已暂停', unchanged: '依据没有变化，已跳过重复分析',
+  reviewing: '整理建议并核对引用', checking: '补查相关资料，看看有没有反例', completed: '已完成', failed: '本轮未完成', paused: '已暂停', unchanged: '依据没有变化，已跳过重复分析',
 };
 const cadenceLabel = { once: '仅本次', daily: '每天', weekly: '每周' };
 
