@@ -231,7 +231,7 @@ export function laneStageReporter(store: Store, task: TaskRow, runId: string) {
     if (!progress || !Number.isSafeInteger(stage) || stage < 1 || stage > progress.total || stage > progress.done + 1)
       throw new RdError(ErrorCodes.validation, '请按顺序报告当前计划中的阶段');
     if (stage > progress.done) store.event({ taskId: task.id, runId, type: 'parallel.stage.reported',
-      payload: { stage, planId: current.plan_version_id, version: current.delivery_version, summary: '员工报告完成计划阶段 ' + stage + '/' + progress.total } });
+      payload: { stage, planId: current.plan_version_id, version: current.delivery_version, summary: '员工已报告完成第 ' + stage + ' 步，共 ' + progress.total + ' 步' } });
     return { done: Math.max(progress.done, stage), total: progress.total };
   });
 }

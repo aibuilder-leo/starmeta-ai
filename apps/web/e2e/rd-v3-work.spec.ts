@@ -349,9 +349,10 @@ for (const [kind, term, goal, displayId] of [
       task: { ...base.task, projectId: 'prj_demo', workKind: 'review', state: 'done', waitReason: null, deliveryVersion: 1 },
       session: { ...base.session, gates: [], sandboxes: [] },
       mr: { iid: 42, sha: 'c'.repeat(40), simulated: kind === 'fake', url: null },
-      report: { taskKind: 'review', findings: [] },
+      report: { taskKind: 'review', summary: '需要处理空订单。',
+        findings: [{ id:'f1', level:'blocking', title:'空订单', evidenceIds:['c1'], description:'请检查空列表。' }] },
       deliveries: [{ version: 1, kind: 'report', status: 'accepted' }],
-      timeline: [{ ...base.timeline[0], type: 'review.published', summary: '已发布' }],
+      timeline: [{ ...base.timeline[0], type: 'review.published', deliveryVersion: 1, summary: '已发布' }],
     }) }));
     await page.route('**/rd-api/api/sessions/tsk_1/stream', (route) => route.fulfill({ status: 204 }));
     await page.route('**/rd-api/api/sessions', (route) => route.fulfill({ status: 201, json: { task: { id: 'tsk_1' } } }));
@@ -388,7 +389,9 @@ for (const [kind, term, goal, displayId] of [
     const result = page.getByTestId('result');
     await expect(result.getByRole('heading', { name: term, exact: true })).toBeVisible();
     await expect(result.getByText(displayId, { exact: true })).toBeVisible();
-    await expect(result).toContainText(term === '合并请求' ? '已以员工账号发到合并请求' : `已以员工账号发到 ${term}`);
+    await expect(result).toContainText('需要处理空订单');
+    if (kind === 'fake') await expect(result).not.toContainText('员工已将评审意见发到');
+    else await expect(result).toContainText('员工已将评审意见发到 ' + term);
   });
 }
 

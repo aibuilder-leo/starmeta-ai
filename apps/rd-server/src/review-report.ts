@@ -145,19 +145,19 @@ export function verifyReviewReport(input: {
     }
   }
   const checks: ReviewCheck[] = [{
-    text: '固定基线与文件行证据完整性', result: 'pass',
-    basis: '已从固定 Git 对象核对 ' + report.evidence.length + ' 条引用的路径、行范围、可选引文和内容哈希；不代表语义结论已通过',
+    text: '报告引用与本次代码是否一致', result: 'pass',
+    basis: '已对照本次代码核实 ' + report.evidence.length + ' 条引用。还需要你判断报告的结论是否成立。',
   }];
   for (const section of report.sections) {
     checks.push({
       text: section.title, result: 'unverified',
       basis: section.status === 'not_reviewed'
-        ? '该章节尚未评审；不能算作必需范围已覆盖'
-        : '引用完整性已核对；产品覆盖判断与缺陷语义仍需人工验收',
+        ? '这部分还没检查，请补充评审。'
+        : '已核对引用。请确认实现是否符合需求，报告指出的问题是否成立。',
     });
   }
   if (input.requiredSectionIds === undefined) {
-    checks.push({ text: '必需评审范围映射', result: 'unverified', basis: '调用方未提供已确认计划的必需章节清单，未声明已覆盖全部范围' });
+    checks.push({ text: '评审范围', result: 'unverified', basis: '缺少必查清单，无法确认是否有遗漏。' });
   }
   return { report, reportHash: sha256(canonicalJson(report)), checks };
 }
@@ -168,7 +168,7 @@ function markdown(value: string): string {
 }
 
 const statusLabels: Record<ReviewReport['sections'][number]['status'], string> = {
-  covered: '已覆盖', partial: '部分覆盖', missing: '缺失', deferred: '明确后续', not_reviewed: '未检查',
+  covered: '已覆盖', partial: '部分覆盖', missing: '缺失', deferred: '留待后续', not_reviewed: '未检查',
 };
 
 const findingLevelLabels: Record<ReviewFindingLevel, string> = { blocking: '阻塞', suggestion: '建议' };
@@ -181,18 +181,24 @@ function findingLocation(report: ReviewReport, finding: ReviewFinding): string |
 
 export function renderReviewReport(input: ReviewReport): string {
   const report = ReviewReport.parse(input);
+  const blockers = report.findings.filter(item => item.level === 'blocking');
+  const unchecked = report.sections.filter(section => section.status === 'not_reviewed');
+  const first = blockers[0] ?? report.findings[0];
   const lines = [
-    '# 只读产品覆盖评审', '', '固定基线：' + report.baseSha, '', markdown(report.summary), '',
+    '# 需求评审报告', '', markdown(report.summary), '',
+    ...(first ? [(blockers.length ? '请先处理阻塞问题' : '建议先看') + '「' + markdown(first.title) + '」。', ''] : []),
+    ...(unchecked.length ? ['还有 ' + unchecked.length + ' 项需求没检查，请补充评审。', ''] : []),
+    '本次检查的提交 `' + report.baseSha + '`', '',
     '## 需求覆盖矩阵', '', '| ID | 需求 | 覆盖状态 | 说明 | 证据 |', '| --- | --- | --- | --- | --- |',
     ...report.sections.map((section) => '| ' + [markdown(section.id), markdown(section.title), statusLabels[section.status], markdown(section.summary), section.evidenceIds.map(markdown).join(', ')].join(' | ') + ' |'),
     '', '## 发现', '',
   ];
-  const blocking = report.findings.filter((finding) => finding.level === 'blocking').length;
+  const blocking = blockers.length;
   const suggestions = report.findings.length - blocking;
   if (report.findings.some((finding) => finding.level !== undefined)) {
     lines.push(`阻塞 ${blocking} 条 · 建议 ${suggestions} 条`, '');
   }
-  if (report.findings.length === 0) lines.push('本次未报告可行动发现；范围与验证限制仍以下文为准。', '');
+  if (report.findings.length === 0) lines.push('本次没有提出修改意见。', '');
   for (const finding of report.findings) {
     const location = findingLocation(report, finding);
     if (finding.level === undefined) {
@@ -210,8 +216,8 @@ export function renderReviewReport(input: ReviewReport): string {
     lines.push('- ' + markdown(evidence.id) + ' [' + evidence.source + '] ' + markdown(evidence.path) + ':' + evidence.startLine + '–' + evidence.endLine + ' — ' + markdown(evidence.claim));
     if (evidence.sha256) lines.push('  - 文件内容哈希：' + evidence.sha256);
   }
-  lines.push('', '## 验证限制', '', '文件与行证据校验只证明引用完整性，产品覆盖与缺陷结论仍需人工验收。',
-    '评审没有点通过、没有合并、没有改源分支；意见只作为只读建议发出。', '');
+  lines.push('', '## 验证限制', '', '已核对引用的文件和行号。需求是否满足、问题是否成立，仍需人工验收。',
+    '本次只读评审没有点通过、没有合并、没有改源分支。', '');
   for (const limitation of report.limitations) lines.push('- ' + markdown(limitation));
   return lines.join('\n') + '\n';
 }

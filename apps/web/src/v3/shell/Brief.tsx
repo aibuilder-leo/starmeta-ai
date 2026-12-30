@@ -15,7 +15,7 @@ import { planReplies } from './plan-replies';
 import { TaskSummary } from './TaskSummary';
 import { VersionComparison } from './VersionComparison';
 import { patchDownload, savePatch } from './patch-download';
-import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, proofOf, versionOf, currentReport, reviewOf, replayTitle, currentRequest, meetingEvidence } from './evidence';
+import { manualStatus, deliveryRecords, latestDeliveries, deliveredVersions, deliveryStatus, testSummary, deliveryLabel, deliveryFocus, deliveryProof, unreadSummary, versionOf, currentReport, reviewOf, reviewPublication, replayTitle, currentRequest, meetingEvidence } from './evidence';
 import { ReportFollowUp } from './ProjectDraft';
 import type { Project } from '../types';
 import { oidcMode } from '../../rd-transport';
@@ -55,7 +55,7 @@ const brief = (id: string) => shellLink('/brief/' + encodeURIComponent(id));
 const group = (id: string) => shellLink('/g/' + encodeURIComponent(id));
 function statusOf(v: V3Session) {
   const s: Record<string,string> = { queued:'已排队', understanding:'分析需求', running:'执行中', waiting:'等待确认', verifying:'验证中', review:'待人工审阅', done:'已验收', failed:'执行失败', stopped:'已停止', cancelled:'已取消', partial:'部分完成', paused:'已暂停' };
-  if (v.task.state==='done' && v.task.workKind==='review') return v.timeline.some(t=>t.type==='review.published')?'评审已发布':'评审完成';
+  if (v.task.state==='done' && v.task.workKind==='review') return reviewPublication(v)?'评审意见已发出':'评审完成';
   if (v.task.state==='done' && versionOf(v)?.status!=='accepted') return '已完成';
   return s[v.task.state] ?? v.task.state;
 }
@@ -279,7 +279,7 @@ function Lanes({v,overview}: Details & Roster){
 }
 
 function Summary({v,jump,overview}: Details & Jump & Roster){
-  const proof = proofOf(v),tests=testSummary(proof?.tests);
+  const proof = deliveryProof(v),tests=testSummary(proof?.tests);
   const delivery = versionOf(v);
   const artifact = delivery?.codingArtifacts;
   const files = artifact?.status==='available'?artifact.files:[];
@@ -289,19 +289,20 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
   const next = card?.continuedIn;
   const versionCount = latestDeliveries(v.deliveries).length;
   const report = currentReport(v);
+  const focus = deliveryFocus(v);
   const checked = proof && v.timeline.filter(t=>t.type==='verify.finished' && t.deliveryVersion===v.task.deliveryVersion).at(-1);
   const manual = proof?.checks?.filter(c=>c.result==='unverified').length??0;
   const {prior,sources,created:learned,later} = experienceOf(v);
   const used = prior.length;
   const meetings = meetingEvidence(v);
   const followups = later.size;
-  const published = v.timeline.filter(e=>e.type==='review.published').at(-1);
+  const published = reviewPublication(v);
   const request=currentRequest(v.mr,proof);
   const requestStatus=request?.changeRequest?.state;
   const linkLabel=request ? deliveryLabel(v)+' #'+request.iid + (requestStatus==='open'?' · 未合并':requestStatus==='merged'?' · 已合并':requestStatus==='closed'?' · 已关闭':'') : '';
   const lanes=v.session.parallel?.lanes;
   const ready=lanes?.filter(l=>l.state==='done').length;
-  const checker=reviewOf(delivery);
+  const checker=proof && reviewOf(delivery);
   const posted=delivery && v.timeline.filter(t=>t.type===(request?'mr.updated':'request.opened') && (!checked || t.eventId>=checked.eventId)).at(-1);
   const replies=planReplies(v.plan);
   const steps = [
@@ -311,7 +312,7 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
     [lanes?v.timeline.filter(t=>t.type==='children.integrated').at(-1)?.at:actions.at(-1)?.at,
       lanes?'并行执行':v.task.workKind==='analysis'?'只读分析':v.task.workKind==='review'?'只读评审':'执行任务',
       lanes?ready+' / '+lanes.length+' 项已交回':actions.length ? actions.length + ' 条操作记录':'暂无操作'],
-    [proof?.passed ? checked?.at ?? delivery?.submittedAt : null,'平台验证',proof?.passed?'验证通过':proof?'未通过':'暂无结果'],
+    [proof?.passed ? checked?.at ?? delivery?.submittedAt : null,'平台验证',proof?.tests?.some(t=>t.simulated)?tests.text:proof?.passed?(report?'已核对引用':'验证通过'):proof?'未通过':'暂无结果'],
     [published?.at ?? posted?.at ?? delivery?.submittedAt, '提交成果', published && v.task.target?.type==='merge_request' ? '评审 · #'+v.task.target.iid : delivery ? (request ? deliveryLabel(v)+' #'+request.iid : report?'报告':v.plan?.delivery==='diff'?'补丁':'交付')+' · v'+delivery.version : '待交付'],
   ];
   const roleLink=next ? <a className="brief-tail" href={brief(next.taskId)}><Icon name="branch" size={16}/><span>方案已转交开发 · {next.publicNumber}</span><Icon name="next" size={14}/></a>
@@ -328,14 +329,15 @@ function Summary({v,jump,overview}: Details & Jump & Roster){
       {card?.handoff?.state==='paused' && <p className="brief-danger">方案交接暂停 · {card.handoff.pausedReason}</p>}
     </Panel>
     <Panel title="成果一览" aside={delivery && <code>v{delivery.version}</code>}>
+      {focus && <p>{markdownText(focus)}</p>}
       <div className="brief-result">
-        {report ? <p className="brief-cut">{'conclusion' in report ? markdownText(report.conclusion) : report.findings.length+' 条评审意见 · '+(report.findings[0]?.title??'未列出问题')}</p> : <>
+        {report ? <p className="brief-cut">{markdownText('conclusion' in report ? report.conclusion : report.summary)}</p> : <>
           <div><strong>{files.length || '—'}</strong><span>改动文件</span></div>
           <div><strong>{tests.total ?? '—'}</strong><span>{tests.label ?? '测试通过'}</span></div>
           {checker && <div><strong>{checker.observations.length}</strong><span>评审标注</span></div>}
         </>}
       </div>
-      <button className="brief-row" onClick={()=>jump(2)}><Icon name="proof" size={16}/><span>{proof?.tests?.length?tests.text:proof?.passed?'报告校验通过':'验证详情'}{manual>0?' · '+manual+' 项'+manualStatus(versionOf(v),proof):''}</span><Icon name="next" size={15}/></button>
+      <button className="brief-row" onClick={()=>jump(2)}><Icon name="proof" size={16}/><span>{proof?.tests?.length?tests.text:proof?.passed?(report?'已核对报告引用':'平台验证通过'):'验证详情'}{manual>0?' · '+manual+' 项'+manualStatus(versionOf(v),proof):''}</span><Icon name="next" size={15}/></button>
       <button className="brief-row" onClick={()=>jump(3)}><Icon name="branch" size={16}/><span>{linkLabel || (report?'查看报告':'版本与改动')}{versionCount>1?' · '+versionCount+' 个版本':''}</span><Icon name="next" size={15}/></button>
       <button className="brief-row" onClick={()=>jump(4)}><Icon name="grow" size={16}/><span>{followups ? '查看 '+followups+' 个带入经验的后续任务':used ? '带入 '+used+' 条历史经验':learned.length ? '已确认 '+learned.length+' 条项目约定':'查看经验与反馈'}</span><Icon name="next" size={15}/></button>
     </Panel>
@@ -390,11 +392,12 @@ function Execution({v,overview}:Details & Roster){
   </div>;
 }
 function Verification({v}:Details){
-  const proof=proofOf(v),tests=proof?.tests??[],report=currentReport(v);
+  const proof=deliveryProof(v),tests=proof?.tests??[],report=currentReport(v);
+  const simulated = tests.some(test => test.simulated);
   const delivery=versionOf(v);
   return <div className="brief-columns">
-    <Panel title="验证结果" aside={proof && <span className={'brief-badge '+(proof.passed?'':'warn')}>
-      {proof.deliveryVersion && <span>第 {proof.deliveryVersion} 版 · </span>}{proof.passed?'平台验证通过':'平台验证未通过'}
+    <Panel title="验证结果" aside={proof && <span className={'brief-badge '+(proof.passed && !simulated?'':'warn')}>
+      {proof.deliveryVersion && <span>第 {proof.deliveryVersion} 版 · </span>}{simulated?'含模拟结果':proof.passed?(report?'已核对报告引用':'平台验证通过'):'平台验证未通过'}
     </span>}>
       {tests.map(t=><div className="brief-item" key={t.commandId}>
         <code>{t.cmd??t.commandId}</code><p>{testSummary([t]).text} · 退出码 {t.exitCode??'未知'} {t.durationMs!=null?' · '+t.durationMs+' ms':''}</p>
@@ -410,7 +413,8 @@ function Verification({v}:Details){
           </> : <div className={c.result==='pass'?'':'brief-danger'}>{c.result==='pass'?'通过':c.result==='fail'?'未通过':'需人工核对'}{c.basis && <TaskText text={c.basis}/>}</div>}
         </div>;
       })}
-      {report && 'unreadSystems' in report && <div className="brief-item">未读取的系统 · {report.unreadSystems.join('、')||'未列出'}</div>}
+      {report && 'unreadSystems' in report && !!report.unreadSystems.length &&
+        <div className="brief-item" title={report.unreadSystems.join('、')}>{unreadSummary(report.unreadSystems)}</div>}
     </Panel>
     <Panel title="执行环境">
       {v.session.sandboxes?.map(s=><div className="brief-item" key={s.id}>
@@ -448,7 +452,7 @@ function Delivery({v,canDispatch,project,refresh}:Details & {canDispatch:boolean
   const patch=artifact?.status==='available' && artifact.patch.status==='available' ? parsePatch(artifact.patch.text,{dropPartialLastLine:artifact.patch.truncated}) : [];
   const report=delivery ? delivery.report : currentReport(v);
   const crossCheck = reviewOf(delivery);
-  const request=current ? currentRequest(v.mr,proofOf(v)) : null;
+  const request=current ? currentRequest(v.mr,deliveryProof(v)) : null;
   const pr=request && !request.simulated && request.url && /^https:\/\//.test(request.url) ? request : null;
   const [pin,setPin]=useState<{path:string;line:number;version:number}>();
   const changes=useRef<HTMLDivElement>(null);
@@ -521,7 +525,7 @@ function Delivery({v,canDispatch,project,refresh}:Details & {canDispatch:boolean
       {!patch.length && !report && delivery && <Empty>当前版本没有可展示的代码补丁。</Empty>}
     </Panel>
     {crossCheck && <Panel title={crossCheck.reviewerName+' · 交叉检查'} aside={<code>v{crossCheck.deliveryVersion}</code>}>
-      <p className="brief-muted">评审只看本版差异和随附材料，未读完整仓库。</p>
+      <p className="brief-muted">这次只检查了本版改动和附带材料，没读完整仓库。</p>
       <TaskText text={crossCheck.summary} />
       {crossCheck.needsAttention && <p className="brief-danger">有需要人工核对的细节</p>}
       {crossCheck.observations.map((item,i)=>{
@@ -610,7 +614,7 @@ function Learning({v,overview,canConfirm,reload}:Details & Roster & {canConfirm:
           {canConfirm && m.scope==='project' && <button className="brief-text" disabled={!!saving} onClick={()=>void confirm(m.id,m.version)}>{saving===m.id?'保存中…':'确认为项目约定'} <Icon name="check" size={15}/></button>}
         </div>)}</details>}
         {!proposals.length && !created.length && <Empty>这次工作没有新增可见的项目约定。</Empty>}
-        {proposals.length>0 && <Empty>确认后供新任务使用。当前任务沿用启动时的记录。</Empty>}
+        {proposals.length>0 && <Empty>确认后，新任务可以使用这些约定。本次任务仍按原来的约定执行。</Empty>}
         {error && <p role="alert">{error}</p>}
       </Panel>}
       {!!followups.size && <Panel title={created.length?'带入经验的后续任务':'也带入了这条经验的任务'}>

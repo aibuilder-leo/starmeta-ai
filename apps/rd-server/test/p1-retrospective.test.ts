@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RETROSPECTIVE_PROMPT_VERSION } from '../src/p1/retrospective-prompt';
 import { DeliveryEventV1, sha256 } from '@starmeta-ai/contracts/rd';
 import { migrateAuth } from '../src/auth/repository';
 import { openDatabase, type Db } from '../src/db';
@@ -114,7 +115,7 @@ describe('P1 retrospective (F4)', () => {
       expect(rows(db, 'p1_retrospectives')).toMatchObject([{ state: 'succeeded' }]);
       expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM p1_growth_activity WHERE kind='lesson.retrospective'")?.n).toBe(2);
       expect(events.map((event) => event.type)).toEqual(['retrospective.proposed']);
-      expect(events[0]?.payload).toMatchObject({ count: 2, promptVersion: '4' });
+      expect(events[0]?.payload).toMatchObject({ count: 2, promptVersion: RETROSPECTIVE_PROMPT_VERSION });
       // 员工范围的经验不进工作项“待确认经验”，但时间线能看到。
       expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM p1_retrospective_sources rs JOIN memories m ON m.id=rs.memory_id WHERE m.scope='employee'`)?.n).toBe(1);
       expect(runtime.inputs[0]).toContain('修复健康检查');

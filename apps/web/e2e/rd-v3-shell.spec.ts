@@ -2,7 +2,8 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 import { checkWorkspaceAccess } from './shell-accessibility';
-import { testSummary, proofOf, reviewOf, replayTitle, currentRequest } from '../src/v3/shell/evidence';
+import type { V3Session } from '../src/v3/types';
+import { deliveryFocus, reviewPublication, unreadSummary, testSummary, proofOf, reviewOf, replayTitle, currentRequest } from '../src/v3/shell/evidence';
 
 test('工作回放仅使用当前交付版本的验证，未知结果不算通过', () => {
   const prior = { passed: true, deliveryVersion: 2, checks: [] };
@@ -43,6 +44,51 @@ test('回放恢复真实需求首句，旧 PR 不能作为本次验证的结果'
   expect(currentRequest(mr, { ...proof, passed:false })).toBeNull();
   expect(currentRequest(mr, { ...proof, commitSha:'1'.repeat(40) })).toBeNull();
   expect(currentRequest(mr, undefined)).toBeNull();
+});
+
+test('交付先提示本版待核对的问题，退回、旧证据、模拟执行都不能当本次验收结果', () => {
+  const proof = { id:'p2', deliveryVersion:2, passed:true, commitSha:'a'.repeat(40),
+    checks:[{text:'退款后仍可下载旧账单',result:'unverified'}] };
+  const delivery = { version:2, status:'submitted' as const, kind:'coding' as const, baseSha:'b'.repeat(40),
+    commitSha:proof.commitSha, evidence:proof, reworkComment:null, submittedAt:null };
+  const session: V3Session = {
+    task:{id:'t', publicNumber:'T-42', title:'账单下载', branch:'b', state:'review', waitReason:'review', version:4, deliveryVersion:2},
+    session:{gates:[],sandboxes:[]}, deliveries:[delivery], evidence:proof, report:null, mr:null,
+    plan:null, timeline:[], questions:[],
+  };
+  expect(deliveryFocus(session)).toContain('退款后仍可下载旧账单');
+  const focus = (changes: Partial<typeof proof> & {tests?: NonNullable<V3Session['evidence']>['tests']}) =>
+    deliveryFocus({...session, deliveries:[{...delivery, evidence:{...proof, ...changes}}]});
+  expect(focus({deliveryVersion:1})).toBeUndefined();
+  expect(focus({commitSha:'c'.repeat(40)})).toBeUndefined();
+  expect(focus({tests:[{commandId:'fake',exitCode:0,simulated:true}]})).toBeUndefined();
+  expect(focus({passed:false,checks:[...proof.checks,{text:'空账单',result:'fail'}]})).toContain('空账单');
+  expect(deliveryFocus({...session, deliveries:[{...delivery, status:'rejected'}]})).toBeUndefined();
+  expect(deliveryFocus({...session, deliveries:[{...delivery, manualConfirmation:{evidenceId:'p2',checkIndexes:[0]}}]})).toBeUndefined();
+});
+
+test('评审意见只在有同版发布记录时显示已发，模拟结果和空报告除外', () => {
+  const report = { schemaVersion:1 as const, taskKind:'review' as const, baseSha:'a'.repeat(40),
+    summary:'需要补充检查', findings:[{id:'f', severity:'P1' as const, title:'空账单', description:'需检查空账单', evidenceIds:['q']}],
+    limitations:[], sections:[], evidence:[] };
+  const posted = {eventId:7, at:'2026-12-10', type:'review.published', summary:'已发出'};
+  const v: V3Session = {
+    task:{id:'t', publicNumber:'T-7', title:'账单', branch:'b', state:'done', waitReason:null, version:4, deliveryVersion:2},
+    session:{gates:[],sandboxes:[]}, deliveries:[{version:2,kind:'report',baseSha:report.baseSha,reworkComment:null,
+      submittedAt:null,status:'submitted',report}], evidence:null, report, mr:null, plan:null,
+    timeline:[posted, {...posted,deliveryVersion:1}], questions:[],
+  };
+  expect(reviewPublication(v)).toBeUndefined();
+  v.timeline.push({...posted, deliveryVersion:2});
+  expect(reviewPublication(v)?.deliveryVersion).toBe(2);
+  expect(reviewPublication({...v,mr:{iid:8,sha:report.baseSha,simulated:true,url:null}})).toBeUndefined();
+  report.findings = [];
+  expect(reviewPublication(v)).toBeUndefined();
+});
+
+test('未读取的系统标明类别，内部编号不出现在摘要中', () => {
+  expect(unreadSummary(['monitor','log'])).toContain('监控、日志');
+  expect(unreadSummary(['sys_private'])).not.toContain('sys_private');
 });
 
 test('交叉检查仅随同一版通过验证的原始证据展示', () => {
@@ -1409,10 +1455,57 @@ test('群聊转个人纪要先核对可见范围，提交只发送确认过的�
   expect(published[0]).toMatchObject({title:group.name,projectId:'p1',text:'仅共享订单退款讨论'});
 });
 
+test('纪要失败能用原文重试，慢响应只查进度，不重复提交', async ({ page }) => {
+  await mock(page);
+  const sent: { requestId: string; text: string }[] = [];
+  let checks = 0;
+  const text = '决定保留上个月的发票';
+  const title = '账单周会';
+  await page.route('**/api/meetings**', route => {
+    const req = route.request(), url = new URL(req.url());
+    if (req.method() === 'POST') {
+      const form = req.postDataJSON();
+      sent.push(form);
+      expect(req.headers().prefer).toBe('respond-async');
+      if (sent.length === 1) return route.fulfill({ status: 504, body: 'Gateway Timeout' });
+      return route.fulfill({ status: 202, json: { state: 'pending', requestId: form.requestId } });
+    }
+    if (url.pathname.endsWith('/status')) {
+      checks++;
+      const requestId = sent[0]!.requestId;
+      expect(url.searchParams.get('requestId')).toBe(requestId);
+      expect(url.searchParams.has('text')).toBe(false);
+      if (checks === 1) return route.fulfill({ status: 202, json: { state: 'pending', requestId } });
+      return route.fulfill({ json: { id: 'meeting', projectId: 'p1', title, text, createdAt: now, simulated: false,
+        summary: { decisions: ['保留上月发票'], discussion: [], todos: [], candidates: [] } } });
+    }
+    return route.fulfill({ json: { notes: [], viewerId: 'local' } });
+  });
+  await page.goto('/#/v3/meetings/p1?shell=3');
+  await page.getByRole('button', {name: /手动整理/}).click();
+  await page.getByLabel('会议主题').fill(title);
+  const original = page.getByLabel('会议原文');
+  await original.fill(text);
+  await page.getByRole('button', {name: '整理纪要',exact:true}).click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(original).toHaveValue(text);
+  await page.getByRole('button', {name: /重试|重新整理/}).click();
+  await expect(page.getByText('保留上月发票', {exact:true})).toBeVisible({timeout: 9000});
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[0]!.requestId).toBeTruthy();
+  expect(checks).toBe(2);
+});
+
 test('会议候选转方案先生成可重试草稿，不直接启动工作项', async({page})=>{
   await mock(page);
   await page.route('**/api/collaboration',route=>route.fulfill({json:{meetings:true}}));
-  const actions=[{id:'a1',text:'新增渠道筛选',kind:'development',owner:null,due:null,state:'open',version:1,task:null}];
+  const pending={kind:'development',owner:null,due:null,state:'open',version:1,task:null};
+  const actions=[{...pending,id:'a1',text:'新增渠道筛选'},
+    {...pending,id:'assigned',text:'补充退款说明',owner:'小何'},
+    {...pending,id:'scheduled',text:'月底前复核订单',due:'2026-12-31'},
+    {...pending,id:'active',text:'核对价格',state:'doing'},
+    {...pending,id:'todo',text:'借一台测试机',kind:'todo'}];
   const note={id:'n',createdAt:now,title:'订单评审会',projectId:'p1',actions,summary:{discussion:['订单列表'],decisions:[],todos:[],candidates:['新增渠道筛选']}};
   await page.route('**/api/meetings**',route=>route.fulfill({json:{notes:[note]}}));
   await page.route('**/chats/*/stream',route=>route.fulfill({contentType:'text/event-stream',body:'event: snapshot\ndata: '+JSON.stringify({
@@ -1427,7 +1520,11 @@ test('会议候选转方案先生成可重试草稿，不直接启动工作项',
   });
   await page.goto('/#/v3/meetings/p1?shell=3');
   await page.getByRole('button',{name:/^订单评审会/}).click();
-  await page.getByRole('button',{name:'生成技术方案草稿'}).click();
+  for (const text of ['补充退款说明','月底前复核订单','核对价格','借一台测试机'])
+    await expect(page.getByText(text, {exact:true})).toBeVisible();
+  await expect(page.getByText('新增渠道筛选', {exact:true})).toBeHidden();
+  await page.getByText('另有 1 条开发建议', {exact:false}).click();
+  await page.getByRole('listitem').filter({hasText:'新增渠道筛选'}).getByRole('button',{name:'生成技术方案草稿'}).click();
   await expect(page.locator('.thread').getByRole('button',{name:'重新整理'})).toBeVisible();
   expect(drafts).toHaveLength(1);
   expect(drafts[0]).toMatchObject({text:'新增渠道筛选',designFirst:true});

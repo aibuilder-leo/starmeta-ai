@@ -4,7 +4,7 @@ import { markdownText } from '../Markdown';
 import type { ReactNode } from 'react';
 import type { DeliveryView, Overview, V3Session } from '../types';
 import { planReplies } from './plan-replies';
-import { excerpt, currentReport, currentRequest, deliveryStatus, manualStatus, latestDeliveries, proofOf, replayTitle, testSummary, versionFacts, versionOf } from './evidence';
+import { excerpt, currentReport, currentRequest, deliveryFocus, deliveryStatus, unreadSummary, manualStatus, latestDeliveries, proofOf, replayTitle, testSummary, versionFacts, versionOf } from './evidence';
 
 type Details = { v: V3Session; overview: Overview | null; status: string };
 
@@ -124,15 +124,21 @@ function Evidence({v, status}:Details) {
   const report = currentReport(v);
   const decision = n ? '第 '+n+' 版 · '+status : status;
   if (mismatch) return <Section title="本版证据不一致" note={decision} caption="需要核对">
-    <p>请返回交付成果，核对验证版本、基线和提交。</p>
+    <p>这份验证记录和交付的代码对不上。请先到交付成果里核对提交版本。</p>
   </Section>;
   if (report) return <Section title={'conclusion' in report ? '分析报告' : '评审报告'} note={decision} caption="报告摘要">
     <p>{excerpt(markdownText('conclusion' in report ? report.conclusion : report.summary),320)}</p>
+    {'unreadSystems' in report && !!report.unreadSystems?.length && <p>{unreadSummary(report.unreadSystems)}</p>}
+    {'recommendation' in report && report.recommendation && report.recommendation !== report.conclusion &&
+      <p>{excerpt(markdownText(report.recommendation),240)}</p>}
+    {'findings' in report && report.findings.some(item=>item.level==='blocking') &&
+      <List items={report.findings.filter(item=>item.level==='blocking').map(item=>'需要先改 · '+item.title)} empty=""/>}
   </Section>;
   if (!proof) return <Section title="暂无本版验证记录" note={decision} caption="版本范围">
-    <p>本版的验证结果会在员工提交后更新。</p>
+    <p>还没收到这一版的检查结果。</p>
   </Section>;
   const tests = testSummary(proof.tests);
+  const focus = deliveryFocus(v);
   const checks = proof.checks ?? [];
   const criteria = v.plan?.acceptance ?? [];
   // Only attribute extra checks when the recorded criteria match this plan in order.
@@ -146,9 +152,10 @@ function Evidence({v, status}:Details) {
     : delivery && v.plan?.delivery==='diff' ? '补丁交付' : '';
   const review = facts?.review;
   const needsContext = review?.observations.some(item=>item.basis==='needs_context');
-  return <Section title={tests.text} note={decision + (outcome ? '　'+outcome : '')} caption="验证与审阅">
+  const title = focus && review?.needsAttention ? '请在交付成果里核对评审意见' : focus ? markdownText(focus) : tests.text;
+  return <Section title={title} note={(focus ? tests.text + ' · ' : '') + decision + (outcome ? '　'+outcome : '')} caption="验证与审阅">
     <dl className="summary-details">
-      <div><dt>平台验证</dt><dd>{proof.passed?'通过':'未通过'}</dd></div>
+      <div><dt>平台验证</dt><dd>{proof.tests?.some(t=>t.simulated)?'含模拟结果':proof.passed?'通过':'未通过'}</dd></div>
       {checks.length>0 && <div><dt>自动验证通过</dt><dd>{checks.filter(c=>c.result==='pass').length} / {checks.length} 项</dd></div>}
       {extra.length>0 && <div><dt>其中的附加检查</dt><dd>{extra.map(c=>c.text).join('、')}</dd></div>}
       {manual>0 && <div><dt>人工判断</dt><dd>{manual+' 项'+manualStatus(delivery,proof)}</dd></div>}
@@ -160,10 +167,10 @@ function Evidence({v, status}:Details) {
 function Experience({v}:Details) {
   const {prior, origins, created, later, pending} = experienceOf(v);
   if (!prior.length && !created.length && !pending) return null;
-  const title = later.size ? '项目约定已带入后续任务' : prior.length ? '带着 '+prior.length+' 条经验开工'
+  const title = later.size ? '后续任务已收到这些项目约定' : prior.length ? '带着 '+prior.length+' 条经验开工'
     : created.length ? '新增 '+created.length+' 条项目约定' : '有新建议等待确认';
-  const note = later.size || prior.length ? '按任务启动时记录的版本追溯。' : pending ? '建议经确认后才会带入新任务。'
-    : '暂未发现带入这些约定的后续任务。';
+  const note = later.size || prior.length ? '以下是任务开始时收到的项目约定。' : pending ? '建议经确认后才会带入新任务。'
+    : '还没有后续任务收到这些约定。';
   const numbers = (set:Set<string>) => [...set].slice(0,3).join('、')+(set.size>3?' 等':'');
   return <Section title={title} note={note} caption="项目经验">
     <dl className="summary-details">

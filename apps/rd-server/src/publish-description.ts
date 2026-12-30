@@ -31,7 +31,7 @@ export interface PublishDescriptionInput {
   evidenceId: string;
 }
 
-interface TestEntry { cmd?: unknown; status?: unknown; exitCode?: unknown }
+interface TestEntry { cmd?: unknown; status?: unknown; exitCode?: unknown; simulated?: unknown }
 interface CheckEntry { text?: unknown; result?: unknown }
 
 function parseArray(value: string): unknown[] {
@@ -54,10 +54,11 @@ function commandLine(entry: unknown, index: number): string | null {
   if (entry === null || typeof entry !== 'object') return null;
   const test = entry as TestEntry;
   const command = singleLine(test.cmd, MAX_COMMAND_CHARS);
+  const simulated = test.simulated === true ? '（模拟）' : '';
   const status = singleLine(test.status, 40);
   const exit = typeof test.exitCode === 'number' && Number.isFinite(test.exitCode) ? String(test.exitCode) : 'n/a';
   if (!command && !status) return null;
-  return `- 检查 ${index + 1}：${command || '(未记录命令)'} → ${status || 'unknown'}（exit ${exit}）`;
+  return `- 检查 ${index + 1}：${command || '(未记录命令)'} → ${status || 'unknown'}${simulated}（exit ${exit}）`;
 }
 
 function unverifiedText(entry: unknown): string | null {
@@ -72,20 +73,28 @@ function unverifiedText(entry: unknown): string | null {
  * 会话/计划/基线/候选/证据 id 与“验证”结论始终保留。
  */
 export function publishDescription(input: PublishDescriptionInput): string {
+  const tests = parseArray(input.testsJson);
+  const simulated = tests.some(item => (item as TestEntry | null)?.simulated === true);
   const header = [
     `会话：${singleLine(input.publicNumber, 80)}`,
     `计划：${singleLine(input.planHash, 128)}`,
     `基线：${singleLine(input.baseSha, 128)}`,
     `候选：${singleLine(input.commitSha, 128)}`,
-    `验证：${input.passed ? '通过' : '未通过'}（范围检查=${singleLine(input.rangeCheck, 40) || 'unknown'}）`,
+    `验证：${simulated ? '含模拟结果，' : ''}${input.passed ? '通过' : '未通过'}（范围检查=${singleLine(input.rangeCheck, 40) || 'unknown'}）`,
   ];
   const footer = [`证据：${singleLine(input.evidenceId, 128)}`];
-  const commands = parseArray(input.testsJson).map((entry, index) => commandLine(entry, index))
+  const commands = tests.map((entry, index) => commandLine(entry, index))
     .filter((line): line is string => line !== null).slice(0, MAX_COMMANDS);
-  const unverified = parseArray(input.checksJson).map((entry) => unverifiedText(entry))
-    .filter((line): line is string => line !== null).slice(0, MAX_UNVERIFIED);
-  const unverifiedLine = unverified.length ? [`未验证：${unverified.join('；')}`] : [];
-  const render = (commandLines: string[], unverifiedLines: string[]) => [...header, ...commandLines, ...unverifiedLines, ...footer].join('\n');
+  const checks = parseArray(input.checksJson).map(unverifiedText).filter((line): line is string => line !== null);
+  const unverified = checks.slice(0, MAX_UNVERIFIED);
+  const result = simulated ? '记录含模拟测试，请在实际环境复验。' : input.passed ? '平台检查通过。' : '平台检查未通过。';
+  const lead = result +
+    (checks.length ? `还有 ${checks.length} 项需要人工核对。` : '');
+  const unverifiedLine = unverified.map(text => '- 未验证：' + text);
+  const render = (commandLines: string[], unverifiedLines: string[]) => [
+    lead, ...unverifiedLines, ...(checks.length > unverifiedLines.length ? ['其余待核对项见本次验证记录。'] : []),
+    '', ...commandLines, '', ...header, ...footer,
+  ].join('\n');
 
   let keptCommands = commands;
   let keptUnverified = unverifiedLine;
@@ -94,8 +103,8 @@ export function publishDescription(input: PublishDescriptionInput): string {
     keptCommands = keptCommands.slice(0, -1);
     text = render(keptCommands, keptUnverified);
   }
-  if (text.length > PUBLISH_DESCRIPTION_MAX_LENGTH && keptUnverified.length) {
-    keptUnverified = [];
+  while (text.length > PUBLISH_DESCRIPTION_MAX_LENGTH && keptUnverified.length) {
+    keptUnverified = keptUnverified.slice(0, -1);
     text = render(keptCommands, keptUnverified);
   }
   return text.slice(0, PUBLISH_DESCRIPTION_MAX_LENGTH);
