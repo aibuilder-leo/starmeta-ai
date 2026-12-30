@@ -65,7 +65,7 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
   '两次操作的结果不一样。已保留记录，没有改代码。');
   const evidence = await judge(ask, paths, replay.walks);
   requireWeb(evidence.verdict === 'fail', '还不能确定是产品问题，请核对两次操作的记录。');
-  if (!run.repair) return finish('reproduced', '两次都遇到了同一个问题。本次只检查，没有改代码。');
+  if (!run.repair) return finish('reproduced', '两个环境均与预期不符。请核对预期与产品约定。本次仅走查，未改代码。');
   let issue = failures(replay)[0]!;
   const previous: string[] = [];
   const salt = randomUUID().slice(0, 6);

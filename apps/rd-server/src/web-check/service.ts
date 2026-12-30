@@ -7,7 +7,7 @@ import type { ControlPlane } from '../control-plane';
 import { employeeProjectPermission } from '../p1/employee-project-permissions';
 import type { PodSandboxProvider } from '../providers/pod-sandbox';
 import { exercise } from './loop';
-import { dshAsk, mapPaths } from './model';
+import { allowedPath, dshAsk, mapPaths } from './model';
 import { outlineProduct, productIndex } from './product';
 import { probe } from './probe';
 import { hash, head, now, requireWeb, WebBlocked, WebSource } from './source';
@@ -243,7 +243,7 @@ export class WebChecks {
     const map = body.action === 'run' ? this.map(key, index.map) : undefined;
     if (granted.key !== key || position.sha !== sha ||
       body.action === 'run' && (!map || body.revision !== map.revision || (map.site && ancillaryIndex(map.site.entry)) || map.environment !== granted.environment ||
-        !body.scope.every(id => map.routes.some(r => r.id === id)))) {
+        !body.scope.every(id => map.routes.some(r => r.id === id && (!repair || allowedPath(r, map.controls)))))) {
       throw new RdError(ErrorCodes.version_conflict, '提交、授权或地图已变化，请刷新或重新建图');
     }
     const run = WebRun.parse({ source: position.source, triggeredBy: trigger?.run.id, worker: this.image.split('@')[1],
@@ -374,7 +374,9 @@ export class WebChecks {
         delete run.survey;
         run.status = 'draft';
         const captured = samples.filter(w => w.outcome !== 'blocked').length;
-        run.message = `已实拍 ${captured} / ${routes.length} 条候选路径。请选出要检查的路径，核对预期结果。`;
+        const mismatches = samples.filter(w => w.outcome === 'fail').length;
+        run.message = `已实拍 ${captured} / ${routes.length} 条候选路径。` +
+          (mismatches ? `其中 ${mismatches} 条与推测的预期不符，请先核对产品约定。` : '请选出要检查的路径，核对预期结果。');
       }
     } catch (error) {
       run.status = controller.signal.aborted ? 'stopped' : 'blocked';

@@ -303,7 +303,9 @@ test('后端和桌面源码路径可查依据，由旧宣传页生成的记录�
   await page.goto('/#/v3/check/service?shell=3');
   const source = page.getByRole('region', { name: '产品源码地图' });
   await expect(source.getByText('未执行', { exact: true })).toBeVisible();
-  await source.getByText(/关联测试 · test_inventory/).click();
+  await expect(source.getByText('1 条路径有测试线索')).toBeVisible();
+  await source.getByText(/历史文件线索 · test_inventory/).click();
+  await expect(source.getByText(/旧地图未核实具体用例/)).toBeVisible();
   await expect(source.getByText('tests/test_items.py#L13')).toBeVisible();
   await source.getByRole('searchbox').fill('/area');
   await expect(source.getByText('GET /area')).toBeVisible();
