@@ -63,3 +63,4 @@ export * from './discovery';
 export * from './goal';
 export * from './connectors';
 export * from './personal-history';
+export * from './desktop';

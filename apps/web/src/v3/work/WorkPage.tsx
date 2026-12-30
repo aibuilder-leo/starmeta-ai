@@ -11,6 +11,7 @@ import { Results } from './Results';
 import { SandboxPanel, type SandboxFocus } from './SandboxPanel';
 import { TeamMembersDialog } from './TeamMembersDialog';
 import { PhaseProgress, Timeline } from './Timeline';
+import { TaskDesktop } from '../desktop/TaskDesktop';
 import { WorkHeader } from './WorkHeader';
 
 const HandoffWorkspace = lazy(() => import('./HandoffWorkspace').then(module => ({ default: module.HandoffWorkspace })));
@@ -96,6 +97,7 @@ export function WorkPage({ id, projects, requestedDeliveryVersion, handoff, onCh
       <TeamMembersDialog open={teamDialog} session={session} onClose={() => setTeamDialog(false)} onSaved={() => { setTeamDialog(false); refresh(); }} notify={notify} />
 
       <PhaseProgress session={session} />
+      {session.desktop && <TaskDesktop key={task.id} view={session.desktop} />}
       <ChildTasks tasks={session.session.children} />
 
       <div className="v3-work-grid" data-testid="work-grid">

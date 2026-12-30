@@ -47,6 +47,7 @@ export const FAILURE_ATTENTION_TEXT: Record<string, string> = {
   verification_failed: '平台验证未通过，需要人工核对证据',
   // RuntimeFailureCode（运行时按码给出固定诊断，控制面再转成失败摘要）。
   runtime_max_tokens: '模型输出达到令牌上限，未形成交付',
+  runtime_model_throttled: '模型服务限流，请稍后重试',
   runtime_model_upstream: '模型服务调用失败或上游错误，请稍后再试',
   runtime_context_exceeded: '任务上下文超过模型上限；可拆分工作项或改用更大窗口的模型',
   runtime_model_budget: '模型调用次数达到上限，需要新会话',
@@ -180,7 +181,8 @@ export function listProjects(deps: ControlPlaneDeps, projectIds?: readonly strin
   const projects = deps.store.listProjects(projectIds);
   const ezoneUrls = deps.repositoryConnections?.ezoneWebUrls(projects.map(project => project.id));
   return {
-    projects: projects.map(project => projectViewOf(project, ezoneUrls?.get(project.id), deps.state.p1Active)),
+    projects: projects.map(project => ({ ...projectViewOf(project, ezoneUrls?.get(project.id), deps.state.p1Active),
+      ...(deps.desktop?.projectId === project.id ? { desktopPilot: true } : {}) })),
   };
 }
 
@@ -664,6 +666,7 @@ export function project(deps: ControlPlaneDeps, taskId: string) {
   const failure = parsedFailure && retryableFailure(parsedFailure) && parsedFailure.retryable === false
     ? { ...parsedFailure, retryable: true } : parsedFailure;
   return {
+    ...(deps.desktop ? { desktop: deps.desktop.forTask(task) } : {}),
     ...(task.autonomy_policy === 'v2_publish' ? { allowedActions: sessionActions(deps, task) } : {}),
     ...(task.autonomy_policy === 'v2_publish' ? { publishReconcile: publishReconcileView(deps, task) } : {}),
     task: {

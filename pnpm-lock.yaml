@@ -100,6 +100,9 @@ importers:
       openid-client:
         specifier: 6.9.1
         version: 6.9.1
+      playwright-core:
+        specifier: 1.56.1
+        version: 1.56.1
       tweetnacl:
         specifier: 1.0.3
         version: 1.0.3

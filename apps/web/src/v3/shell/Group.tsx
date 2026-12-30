@@ -1,3 +1,4 @@
+import { TaskDesktop } from '../desktop/TaskDesktop';
 import { WorkTrace, intakeOf } from './WorkTrace';
 import { Question } from './ChatComposer';
 import { readyForProject } from '../employee/assignments';
@@ -10,6 +11,7 @@ import { emptyFeedback, feedbackFor, GrowthFeedback, type FeedbackDraft, type Fe
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { BlockingQuestions, canAnswerQuestions } from '../work/BlockingQuestions';
 import { canApproveGate, focusGate, GateDecision, gateScope, pendingGate } from './GateDecision';
+import './project-entry.css';
 import './group-questions.css';
 import './task-room.css';
 import { RdApiError, post } from '../http';
@@ -294,6 +296,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
             <button type="button" className="btn sm" disabled={busy || Boolean(session.task.deletedAt)} onClick={deleteTask}>{session.task.deletedAt ? '已删除' : '删除任务'}</button></>}
         </div>
       </div>
+      {session.desktop && <TaskDesktop key={session.task.id} view={session.desktop} />}
       <div className="thread" ref={thread} role="region" aria-label="任务时间线" tabIndex={0}><div className="thread-inner">
         {session.task.analysisMode === 'code_only' && <div className="sys">未登记监控或日志系统 · 本次只基于代码分析</div>}
         {group.earlier && <button className="btn sm" onClick={() => void group.loadEarlier()}>加载更早</button>}

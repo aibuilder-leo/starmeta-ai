@@ -143,7 +143,7 @@ export function Dialog({ open, title, children, onClose, testId, size = 'sm' }: 
   if (!open) return null;
   return (
     <dialog ref={ref} className={`v3-dialog v3-dialog-${size}`} aria-label={title} data-testid={testId}
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onCancel={(event) => { event.preventDefault(); event.stopPropagation(); onClose(); }}
       onClick={(event) => {
         if (event.target !== event.currentTarget) return;
         const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();

@@ -1,3 +1,4 @@
+import type { DesktopPilot } from '../desktop/pilot';
 import type { ReadOnlyRounds } from '../chat/discussion';
 import type { CompiledEmployeeConfiguration } from '../agent-config';
 import type { SkillCatalog } from '../skill-catalog';
@@ -64,6 +65,7 @@ interface LifecycleActions {
 }
 
 export interface ControlPlaneDeps {
+  desktop?: DesktopPilot;
   reviewRounds?: ReadOnlyRounds;
   readonly repositoryConnections: RepositoryConnections | undefined;
   readonly store: Store;
