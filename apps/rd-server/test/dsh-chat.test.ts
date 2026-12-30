@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { DshChatRuntime } from '../src/chat/runtime';
 import { sseText, startMockModel } from './helpers/mock-model';
 
@@ -30,5 +30,38 @@ it('keeps DSH chat history across isolated worker restarts and sends no tools to
   } finally {
     await model.close();
     rmSync(data, { recursive: true, force: true });
+  }
+});
+
+it('sends only this turn to history planning and answering, and no source to the model on denial', async () => {
+  const data = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'starmate-history-'));
+  const model = await startMockModel({frames: () => sseText('旧回答不可重放')});
+  const plans: object[] = [];
+  const runtime = new DshChatRuntime(data, {baseUrl:model.baseUrl, model:'chat-fixture'}, async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (body.stream) return fetch(url,init);
+    plans.push(body.messages);
+    return Response.json({choices:[{message:{tool_calls:[{function:{
+      name:'read_my_history', arguments:JSON.stringify({kind:'messages',group:'验收群'}),
+    }}]}}]});
+  });
+  try {
+    const history = vi.fn().mockResolvedValue({active:()=>true,data:{messages:['资料原文']}});
+    const turn = {chatId:randomUUID(), text:'查验收群的群消息', emit:vi.fn(), signal:AbortSignal.timeout(40000), history};
+    await runtime.run(turn);
+    await runtime.run(turn);
+    history.mockResolvedValue(undefined);
+    turn.emit.mockClear();
+    await runtime.run(turn);
+    expect(JSON.stringify(plans)).not.toMatch(/旧回答不可重放|资料原文/);
+    expect(plans).toHaveLength(3);
+    expect(model.seen).toHaveLength(2);
+    expect(JSON.stringify(model.seen[1]!.body.messages)).toContain('资料原文');
+    expect(JSON.stringify(model.seen[1]!.body.messages)).not.toContain('旧回答不可重放');
+    expect(model.seen[1]!.body.tools).toBeUndefined();
+    expect(turn.emit).toHaveBeenCalledWith(expect.stringContaining('没有可提供的查询结果'));
+  } finally {
+    await model.close();
+    rmSync(data,{recursive:true,force:true});
   }
 });

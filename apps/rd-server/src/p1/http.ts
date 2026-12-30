@@ -8,6 +8,8 @@ import type { P1Handoffs } from './handoffs';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import type { PersonalHistory } from '../chat/history-tool';
+import { myNotes } from './my-history';
 import type { WpsPilotBridge } from './wps-pilot';
 import { type WpsCliRead, WpsConnection, WpsConnectionRequest, WpsHostedRequest, WpsHostedResult, WpsMeetingEntry, WpsMeetingConfirmation, WpsMeetingGrant, WpsMeetingImport, WpsMeetingGrantResult } from '@starmeta-ai/contracts/rd';
 import { OnboardingRequest, DecideHandoff, HandoffMarkdown, SendHandoff, CandidateAnchor, CreateEmployeeV3Body, EmployeeSkill, ProjectRole, requestHash, type AnswersBody, type AuditQuery, type CallerContext, type CreateSessionBody, type GateDecisionBody } from '@starmeta-ai/contracts/rd';
@@ -49,6 +51,7 @@ export interface P1HttpOptions {
   controlPlane?: ControlPlane;
   platformAdmins?: readonly PlatformAdmin[];
   auth: AuthService;
+  groupHistory?: WpsPilotBridge['groupHistory'];
   cliRead?: WpsPilotBridge['cliRead'];
   meetingAccess?: WpsPilotBridge['meetingAccess'];
   hosted?: WpsPilotBridge['hosted'];
@@ -474,10 +477,15 @@ export class P1Http {
   chatIdentity(req: FastifyRequest) {
     const { caller,session } = this.identity(req);
     const active=()=>this.sessionActive(session);
-    const {cliRead,preview}=this.options;
-    const wps=cliRead && !preview && session.provider!=='wps' && caller.kind==='user'
-      ? (operation:WpsCliRead)=>cliRead(caller,operation,active) : undefined;
-    return { owner: this.userKey(req), active, ...(wps?{wps}:{}) };
+    const {cliRead, preview, controlPlane, access, groupHistory} = this.options;
+    const identity = {owner:this.userKey(req), active};
+    if (preview || session.provider === 'wps' || caller.kind !== 'user') return identity;
+    const history: PersonalHistory = async (op, valid) => {
+      if (!active() || !valid() || !controlPlane) return;
+      if (op.kind === 'notes') return myNotes(controlPlane.store.database, access, caller, op);
+      return groupHistory?.(caller, op, () => active() && valid());
+    };
+    return {...identity, history, ...(cliRead ? {wps:(operation:WpsCliRead) => cliRead(caller,operation,active)} : {})};
   }
 
   private handoffChat(req: FastifyRequest, handoffs: P1Handoffs, taskRef: string) {

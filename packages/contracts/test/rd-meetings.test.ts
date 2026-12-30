@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { WpsReadRequest, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
+import { MyHistoryQuery, WpsReadRequest, WpsMeetingEntry, WpsMeetingGrant, WpsMeetingOffer } from '../src/rd';
 import { MeetingActionPatch, MeetingCitation, MeetingInput, MeetingListQuery, meetingProgress, WpsGatewayRpc, wpsMentionIntent, wpsMinutesCommand, wpsPendingMeetings, WpsResourceId } from '../src/rd';
 
 it('binds host authorization to an existing private confirmation, never a browser-selected resource', () => {
@@ -97,4 +97,17 @@ it('only accepts a smart document id from the connector, not an account or a sto
   expect(WpsReadRequest.parse(request)).toEqual(request);
   for(const diff of [{fileId:'..'},{fileId:'a/b'},{driveId:'drive'},{account:'another'},{grant:'private'}])
     expect(WpsReadRequest.safeParse({...request,...diff}).success).toBe(false);
+});
+
+it('limits personal history to search terms, scoped group selectors and bounded calendar ranges', () => {
+  for (const op of [{kind:'notes', keyword:'回顾'}, {kind:'groups'}, {kind:'messages', group:'研发组', hours:4}]) {
+    expect(MyHistoryQuery.parse(op)).toEqual(op);
+    for (const key of ['userId','issuer','owner','projectId','chatId','grant','command']) {
+      expect(MyHistoryQuery.safeParse({...op,[key]:'other'}).success).toBe(false);
+    }
+  }
+  const week = {kind:'messages', group:'研发组', from:'2026-01-01', to:'2026-01-07'};
+  expect(MyHistoryQuery.parse(week)).toEqual(week);
+  for (const diff of [{group:' '}, {hours:1}, {to:'2026-01-08'}, {to:'2026-02-31'}, {from:'2026-01-08'}, {from:undefined}])
+    expect(MyHistoryQuery.safeParse({...week,...diff}).success).toBe(false);
 });

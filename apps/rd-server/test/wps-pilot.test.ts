@@ -777,3 +777,47 @@ it('delivers only an assigned action, reminds once per deadline and requires hos
   expect(output()).toHaveLength(before);
   expect((await list(host)).notes[0].actions[0].tracking.delivery).toBe('failed');
 }, 60_000);
+
+it('uses a verified group, not personal OAuth or project membership alone, and rechecks access after history', async () => {
+  const {bridge,db,bob,alice,pilot,gateway,actor,profiles,projectId,control,send} = await fixture('secondary');
+  db.run('INSERT INTO auth_users(id,issuer,sub,display_name) VALUES (?,?,?,?)','third',issuer,'third','third');
+  db.run('INSERT INTO auth_directory_emails VALUES (?,?)','third','third@example.test');
+  db.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES (?,?,'member')",projectId,'third');
+  profiles.set('wps-third',{email:'third@example.test', active:true});
+  pilot.users.push({userId:'third',wpsUserId:'wps-third'});
+  pilot.groupMembers = {team:[bob.userId,alice.userId], hidden:[alice.userId,'third']};
+  pilot.groups.push('hidden');
+  await bridge.poll();
+  const name = gateway.groupName = vi.fn<NonNullable<WpsTransport['groupName']>>(async ({chatId}) =>
+    ({name:chatId === 'team' ? '联调群' : '保密群'}));
+  const history = gateway.history = vi.fn<WpsTransport['history']>(async ({since}) => ({messages:[
+    {text:'自己消息',senderId:'wps-bob',at:since+1}, {text:'其他成员',senderId:'wps-alice',at:since+2},
+    {text:'不属于本群',senderId:'wps-third',at:since+3},
+  ]}));
+  const caller=actor(bob.userId);
+  const ok = () => true;
+  const q = {kind:'messages' as const, group:'联调群',from:'2025-01-01',to:'2025-01-01'};
+  const list = await bridge.groupHistory(caller,{kind:'groups'},ok);
+  expect(list?.data).toMatchObject({groups:[{name:'联调群'}]});
+  expect(name).toHaveBeenCalledExactlyOnceWith({chatId:'team'});
+  const other = await bridge.groupHistory(actor(alice.userId),{kind:'groups'},ok);
+  const key = (other?.data as {groups:{key:string}[]}).groups[0]!.key;
+  for (const group of ['保密群','team','联调',key]) expect(await bridge.groupHistory(caller,{...q,group},ok)).toBeUndefined();
+  expect(await bridge.groupHistory({...caller,issuer:'wrong'},q,ok)).toBeUndefined();
+  expect(await bridge.groupHistory(caller,q,()=>false)).toBeUndefined();
+  profiles.get('wps-bob')!.active = false;
+  expect(await bridge.groupHistory(caller,q,ok)).toBeUndefined();
+  profiles.get('wps-bob')!.active = true;
+  expect(history).not.toHaveBeenCalled();
+  const result = await bridge.groupHistory(caller,q,ok);
+  expect(history).toHaveBeenCalledExactlyOnceWith({chatId:'team',since:1735660800,until:1735747199});
+  expect(result?.data).toMatchObject({returned:2,mine:1,messages:[{text:'自己消息'},{text:'其他成员'}]});
+  expect(JSON.stringify(result)).not.toMatch(/wps-bob|不属于本群|保密群/);
+  name.mockResolvedValueOnce({name:'联调群'}).mockResolvedValueOnce({name:'联调群'});
+  expect(await bridge.groupHistory(actor(alice.userId),q,ok)).toBeUndefined();
+  expect(history).toHaveBeenCalledTimes(1);
+  history.mockImplementationOnce(async () => { control.paused=true; return {messages:[{senderId:'wps-bob',at:1735660900,text:'已撤权'}]}; });
+  expect(await bridge.groupHistory(caller,q,ok)).toBeUndefined();
+  expect(result?.active()).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});

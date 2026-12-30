@@ -1,6 +1,9 @@
+import type { HistoryRead } from '../chat/history-tool';
+import { MinuteLimit } from '../limits';
+import { localTime, midnight } from './my-history';
 import { createHash, randomUUID } from 'node:crypto';
 import { requestHash, wpsDecision, wpsGroupUsers, wpsPendingMeetings, WpsReply,
-  type WpsCliRead, type WpsConnectionRequest, type WpsHostedRequest, type CallerContext, type WpsMeetingGrant, type WpsMeetingConfirmation, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
+  type MyHistoryQuery, type WpsCliRead, type WpsConnectionRequest, type WpsHostedRequest, type CallerContext, type WpsMeetingGrant, type WpsMeetingConfirmation, type WpsMeetingImport, type WpsRobotMessage } from '@starmeta-ai/contracts/rd';
 import type { Db } from '../db';
 import { log } from '../log';
 import { OutboxCancelledError, OutboxRetryableError, type OutboxChannel } from '../outbox';
@@ -212,6 +215,66 @@ export class WpsPilotBridge {
     if(!actor||!valid()||(this.opts.paused()&&!['disconnect','status'].includes(form.command.op)))return;
     const result=await this.opts.gateway.meetingAccess?.({...actor,command:form.command});
     if(valid()&&requestHash(this.principal(caller)??null)===requestHash(actor))return result;
+  }
+
+  private readonly groupReads = new MinuteLimit(12);
+
+  /** App credentials are held by the gateway. A private turn cannot supply a chat ID or a sender. */
+  async groupHistory(caller: CallerContext, q: Exclude<MyHistoryQuery, {kind:'notes'}>,
+    valid: () => boolean): Promise<HistoryRead | undefined> {
+    const { pilot, gateway, companyId, db } = this.opts;
+    const pair = pilot.users.find(p => p.userId === caller.subjectId);
+    const bound = pair && this.current(pair);
+    if (caller.kind !== 'user' || !pair || !bound || caller.issuer !== bound.caller.issuer || !gateway.groupName) return;
+    const active = () => valid() && this.current(pair)?.bindingKey === bound.bindingKey &&
+      this.access.allows(caller, 'read', {kind:'project', projectId:pilot.projectId});
+    if (!active()) return;
+    this.groupReads.take(pair.userId);
+    if (!await this.check(pair, bound.bindingKey) || !active()) return;
+    const groups = [];
+    for (const chatId of pilot.groups) {
+      const members = wpsGroupUsers(pilot, chatId);
+      if (!members.includes(pair) || !members.every(member => this.current(member)) || !active()) continue;
+      // groupName is also an exact, live roster check. Never resolve against a cached display name.
+      const title = await gateway.groupName({chatId}).catch(() => undefined);
+      if (!title || !active()) continue;
+      const key = 'G-' + requestHash([companyId, bound.bindingKey, chatId]).slice(-12);
+      groups.push({chatId, members, key, name:title.name});
+    }
+    if (!active()) return;
+    if (q.kind === 'groups') {
+      return {active, data:{source:'本人所在且已核验的 WPS 群', groups:groups.map(({key,name}) => ({key,name}))}};
+    }
+    const matches = groups.filter(g => g.key === q.group || g.name === q.group);
+    const group = matches[0];
+    if (!group || matches.length !== 1) return;
+    const {chatId, members, name} = group;
+    const current = () => active() && members.every(member => !!this.current(member));
+    const now = Math.floor(Date.now() / 1000);
+    const since = q.from ? midnight(q.from) / 1000 : now - (q.hours ?? 24) * 3600 + 1;
+    const until = q.to ? Math.min(now, midnight(q.to) / 1000 + 86399) : now;
+    if (since <= 0 || since >= until || until - since > 7 * 86400) return;
+    const senders = new Map(members.map(m => [m.wpsUserId, {
+      self:m === pair, name:db.get<{name:string}>('SELECT display_name AS name FROM auth_users WHERE id=?',m.userId)?.name,
+    }]));
+    const messages = [];
+    // Read newest days first. Each gateway request is limited to one day and revalidates membership.
+    for (let end = until; end > since && messages.length < 50;) {
+      if (!current()) return;
+      const start = Math.max(since, end - 86399);
+      const page = await gateway.history({chatId, since:start, until:end});
+      for (const m of page.messages) {
+        const sender = senders.get(m.senderId);
+        if (!sender || m.at < start || m.at > end) continue;
+        messages.push({...sender, at:localTime(m.at * 1000), text:m.text});
+      }
+      end = start - 1;
+    }
+    if (!current() || !await this.check(pair, bound.bindingKey) || !current() ||
+        (await gateway.groupName({chatId})).name !== name || !current()) return;
+    const recent = messages.sort((a,b) => a.at.localeCompare(b.at)).slice(-50);
+    return {active:current, data:{source:'WPS 群文字消息', name, from:localTime(since*1000), to:localTime(until*1000),
+      returned:recent.length, mine:recent.filter(m=>m.self).length, messages:recent}};
   }
 
   async cliRead(caller:CallerContext,operation:WpsCliRead,valid:()=>boolean){

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ChatCancel, ChatCreate, ChatId, ChatSend, ErrorCodes, RdError, type DiscoverySource } from '@starmeta-ai/contracts/rd';
 import { MinuteLimit } from '../limits';
 import type { TaskCards } from './task-cards';
+import type { PersonalHistory } from './history-tool';
 import type { PersonalWps } from './wps-tool';
 import type { ChatService } from './service';
 import { cardPaths } from './task-card-http';
@@ -22,7 +23,7 @@ export function chatRoutes(collection = defaultCollection) {
   };
 }
 
-type ChatIdentity = (request: FastifyRequest) => { owner: string; active: () => boolean; wps?: PersonalWps; handoff?: () => HandoffDraftContext };
+type ChatIdentity = (request: FastifyRequest) => { owner: string; active: () => boolean; wps?: PersonalWps; history?: PersonalHistory; handoff?: () => HandoffDraftContext };
 
 const id = (request: FastifyRequest) => ChatId.parse((request.params as { id: string }).id);
 
@@ -81,13 +82,13 @@ export function registerChat(app: FastifyInstance, service: ChatService, identit
     return reply.code(204).send();
   });
   app.post(messages, async (request, reply) => {
-    const { owner, active, handoff, wps } = identity(request);
+    const { owner, active, handoff, wps, history } = identity(request);
     const chatId = id(request);
     const { employeeId, allowed } = liveAccess(request, owner, active, chatId);
     const body = ChatSend.parse(request.body);
     const draft = employeeId || handoff ? undefined : cards?.draftTurn(owner, chatId, body.text);
     return reply.code(202).send(service.send(owner, chatId, body, allowed, handoff?.(),
-      employeeId ? () => privateLimit.take(owner) : undefined, draft, wps));
+      employeeId ? () => privateLimit.take(owner) : undefined, draft, {wps, history}));
   });
   app.post(cancel, async (request, reply) => {
     service.cancel(identity(request).owner, id(request), ChatCancel.parse(request.body).turnId);
