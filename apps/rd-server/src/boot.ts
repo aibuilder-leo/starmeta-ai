@@ -1,5 +1,8 @@
 import { projectSandboxLimit } from './control-plane/sandbox-budget';
 import { operationsMetrics } from './operations-metrics';
+import { DesktopPilot } from './desktop/pilot';
+import { StudioDriver, StudioConfig } from './desktop/studio';
+import { StudioReviewer } from './desktop/reviewer';
 import { ReadOnlyRounds } from './chat/discussion';
 import { searchSources } from './chat/research';
 import { TaskCards } from './chat/task-cards';
@@ -30,7 +33,8 @@ import type { KstaffOptions } from './kstaff-client';
 import { KstaffReporting, pauseKstaffSchedule } from './kstaff-schedule';
 import { errorSummary, log } from './log';
 import { acquireDataDirLock } from './lock';
-import { DshCodingRuntime, modelConfigFromEnv } from './dsh-coding';
+import { MIN_SERVICE_TOKEN_LENGTH } from './startup-guard';
+import { DshCodingRuntime, modelConfigFromEnv, type DshModelConfig } from './dsh-coding';
 import { FakeRuntime, type AgentRuntime } from './runtime';
 import { NullKnowledgeClient, type KnowledgeSearchClient } from './knowledge/agentkit';
 import { Store } from './store';
@@ -76,6 +80,7 @@ export interface OpenOptions {
   authToken?: string;
   runtime?: AgentRuntime;
   chatRuntime?: ChatRuntime;
+  desktop?: { config: StudioConfig; model: DshModelConfig };
   repositories?: RepositoryOptions;
   githubConnectorOwner?: ProjectOwnerClaim;
   /** Public-only connectors serve anonymous GitHub intake and do not auto-provision a managed project. */
@@ -145,6 +150,10 @@ export interface OpenedServer {
 }
 
 export function openServer(dataDirInput: string, opts: OpenOptions = {}): OpenedServer {
+  if (opts.desktop && (opts.p1 || opts.loopbackOnly !== true || opts.trustProxyUser || !opts.authToken || opts.authToken.length < MIN_SERVICE_TOKEN_LENGTH
+      || !(opts.runtime instanceof DshCodingRuntime) || process.platform !== 'darwin' || process.arch !== 'arm64')) {
+    throw new Error('Studio 桌面试点需要已授权的本机回环服务、真实 DSH 和独立的 Mac 测试环境');
+  }
   const enrollGithubConnector = opts.githubConnectorAutoEnroll !== false;
   if ((enrollGithubConnector && Boolean(opts.repositories?.connector) !== Boolean(opts.githubConnectorOwner)) ||
       (opts.githubConnectorOwner && !opts.p1)) {
@@ -177,6 +186,8 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
   }
   projectSandboxLimit();
   const repositories = opts.repositories ? new RepositoryConnections(db, dataDir, opts.repositories) : undefined;
+  const pilotProject = opts.desktop?.config.projectId === 'prj_demo';
+  const pilotCommand = 'node --test --test-isolation=none tests/agent-list-ui.test.mjs';
   const seed = opts.projectRepo ? null : ensureSeedRepo(join(dataDir, 'seed-repo'));
   const repoPath = opts.projectRepo ? resolve(opts.projectRepo) : seed!.path;
   store.insertProject({
@@ -184,9 +195,11 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     name: opts.projectName ?? '本地演示仓库',
     displayHttpUrl: opts.projectRepo ? opts.projectRepo : 'local://seed-repo',
     baseBranch: opts.baseBranch ?? 'main',
-    commands: opts.commands,
+    commands: opts.commands ?? (pilotProject && !opts.testCommands ? [
+      { id: 'agent-list', kind: 'test', command: pilotCommand, cwd: '.', required: true, timeoutMs: 90_000, resultFormat: 'exit_code' },
+    ] : undefined),
     repoPath,
-    testCommands: opts.testCommands ?? ['node test/check.mjs'],
+    testCommands: opts.testCommands ?? [pilotProject ? pilotCommand : 'node test/check.mjs'],
     protectedPaths: ['.git/**'],
     conventionsRef: 'README.md',
     gitlabId: opts.view?.gitlab?.projectId ?? null,
@@ -234,6 +247,9 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     knowledgeClient, opts.integrationHook, sandboxProvider, codeHost, pipelineProvider,
     opts.workstationProvider ?? agentkitProviders?.workstationProvider,
     opts.browserProvider ?? agentkitProviders?.browserProvider, undefined, repositories);
+  const desktop = opts.desktop && new DesktopPilot(store, new StudioDriver(StudioConfig.parse(opts.desktop.config), opts.desktop.model),
+    new StudioReviewer(dataDir, opts.desktop.model), dataDir);
+  if (desktop) cp.enableDesktop(desktop);
   cp.background = opts.backgroundTasks ?? false;
   try {
     p1 = opts.p1?.http(db, cp);
@@ -414,6 +430,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
     throw new Error('对话库迁移或任务卡恢复失败，请检查数据库版本和配对备份', { cause: error });
   }
   const app = buildHttp(cp, opts.authToken ?? 'dev-session', {
+    desktop,
     readiness,
     kstaff: reporting,
     operationsMetrics: days => operationsMetrics(db, chatDb, days),
@@ -535,6 +552,7 @@ export function openServer(dataDirInput: string, opts: OpenOptions = {}): Opened
       repositoryPolling.abort();
       const wpsStopped = bridge?.stop();
       await Promise.all([pendingRepositoryPoll, ...repositoryEnrollments.map(entry => entry.pending)]);
+      desktop?.close();
       await scheduler.stop();
       await goals?.close();
       await Promise.all([reporting?.stop(), ...Array.from(intake.values(), agent => agent.close())]);

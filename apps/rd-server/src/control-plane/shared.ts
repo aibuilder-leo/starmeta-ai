@@ -71,6 +71,7 @@ export interface InsertSessionBody {
 }
 
 export interface SessionInsertOptions {
+  desktopMapRevision?: string;
   assignment: { employeeId: string; via: string; reassignedFrom?: string; reassignReason?: string };
   runnerPref: string;
   cardSource?: CardSource;

@@ -5,6 +5,7 @@ import type { KnowledgeBinding, KnowledgeSnapshot } from '@starmeta-ai/contracts
 
 export type { Connections, TemplateView };
 export type Project = StudioProject & {
+  desktopPilot?: boolean;
   taskCard?: TaskCardRules;
   parallel?: ParallelRules; cloudAllowed?: boolean; cloudFirstApproved?: boolean; knowledge?: KnowledgeBinding | null;
   /** F4：交付后复盘开关；只下发 enabled，展示由 identity.features.growth 决定。 */

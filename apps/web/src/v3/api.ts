@@ -52,7 +52,7 @@ export const api = {
       deliveries: Array<{ taskId: string; deliveryVersion: number }>; truncated: boolean } }>(`/api/metrics${query.size ? `?${query}` : ''}`);
   },
   session: (id: string) => rd<V3Session>(`/api/sessions/${encodeURIComponent(id)}`),
-  createSession: (body: Pick<CreateSessionBody, 'goal' | 'projectId' | 'employeeId' | 'workKind' | 'target' | 'mergeRequestIid' | 'reviewTarget' | 'memberEmployeeIds'>) =>
+  createSession: (body: Pick<CreateSessionBody, 'goal' | 'projectId' | 'employeeId' | 'workKind' | 'target' | 'mergeRequestIid' | 'reviewTarget' | 'memberEmployeeIds' | 'desktopMapRevision'> & Partial<Pick<CreateSessionBody, 'runnerPref'>>) =>
     post<{ task: { id: string; publicNumber: string } }>('/api/sessions', body, true),
   message: (id: string, body: TaskNoteBody) => post<Partial<TaskNoteReceipt>>(`/api/sessions/${encodeURIComponent(id)}/messages`, body),
   stop: (id: string, body: { expectedVersion: number; intent: 'pause' | 'cancel' }) => post<unknown>(`/api/sessions/${encodeURIComponent(id)}/stop`, body),

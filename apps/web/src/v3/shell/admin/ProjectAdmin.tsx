@@ -1,3 +1,4 @@
+import { ProjectMap } from '../../desktop/ProjectMap';
 import { ProjectEmployees } from '../../employee/ProjectAssignments';
 import { ProjectKnowledge } from '../../project/ProjectKnowledge';
 import { readyForProject } from '../../employee/assignments';
@@ -41,7 +42,7 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
     return () => { active = false; };
   }, [project.id, overview.preview, tab, revision]);
   const cloud = (allowed: boolean) => void action.run(async () => { await changeCloudAccess(project, allowed); setDialog(null); saved(); });
-  const source = useRepositorySource(project.id, !overview.preview && (tab === 'overview' || tab === 'links'));
+  const source = useRepositorySource(project.id, !project.desktopPilot && !overview.preview && (tab === 'overview' || tab === 'links'));
   const connection = source.connection;
   const connected = Boolean(connection) && !connection?.checkoutOnly && !connection?.github?.pollFailed;
   const ezone = connection?.source === 'ezone-token';
@@ -53,6 +54,8 @@ export function ProjectAdmin({ tab, project, overview, canManage, identity, refr
   const hosts = { github: 'GitHub', gitlab: 'GitLab', fake: '模拟代码托管' };
   const host = connection ? connection.source === 'ezone-token' ? 'Ezone' : 'GitHub' : project.codeHostKind ? hosts[project.codeHostKind] : '未配置';
   return <>
+    {project.desktopPilot && canManage && !overview.preview && (tab === 'overview' || tab === 'run') &&
+      <div className="sd-project"><ProjectMap key={project.id} projectId={project.id} onChanged={refresh} /></div>}
     {tab === 'intake' && canManage && overview.intakeProjectIds?.includes(project.id) &&
       <IntakePanel key={project.id} projectId={project.id} onHire={onHire} refresh={refresh} />}
     {tab === 'overview' && <><div className="card"><h2>仓库</h2><dl><dt>地址</dt><dd className="mono">{project.displayHttpUrl ?? '未提供'}</dd>

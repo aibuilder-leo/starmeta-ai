@@ -3,6 +3,7 @@ import { githubConnectorActor } from '../repositories/github-connector';
 import { personalCheckout } from '../repositories/connections';
 import { isModelPause } from './parallel';
 import { assertIntakeTask } from '../intake/claims';
+import { desktopRevision, hasDesktopMap } from '../desktop/pilot';
 import { CardSource, isDiffOnlyCard } from '../chat/task-start';
 import { git } from '../git';
 import type { EnvironmentDefinition, AgentCapability } from '@starmeta-ai/contracts/rd';
@@ -182,6 +183,8 @@ export function fenceTreeRoot(deps: ControlPlaneDeps, rootId: string): void {
 }
 
 export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: DeliveryKind): void {
+  if (delivery !== 'diff' && hasDesktopMap(deps.store, task.id))
+    throw new RdError(ErrorCodes.unauthorized_action, '桌面试点仅交付代码差异');
   if (delivery==='push'||delivery==='merge_request') deps.repositoryConnections?.requireRead(task.project_id,true,task.id);
   if (delivery !== 'diff' && task.task_kind === 'coding' &&
     (isIndependentWorkspace(deps.store, task.project_id) || isDiffOnlyCard(task) || (task.parent_task_id && isDiffOnlyCard(deps.store.mustTask(task.parent_task_id)))))
@@ -205,6 +208,9 @@ export function assertDelivery(deps: ControlPlaneDeps, task: TaskRow, delivery: 
 export function assertCurrentTaskAuthorization(deps: ControlPlaneDeps, task: TaskRow): void {
   deps.repositoryConnections?.requireRead(task.project_id,false,task.id);
   assertIntakeTask(deps.store.database, task);
+  const revision = desktopRevision(deps.store, task.id);
+  if (revision && (deps.desktop?.projectId !== task.project_id || !deps.desktop.approved(revision)))
+    throw new RdError(ErrorCodes.forbidden, '桌面地图授权已撤回或已变更');
   if (!deps.store.readyEmployeeProjects(task.employee_id).includes(task.project_id) ||
       !canReadEmployeeProject(deps.store.database, task.employee_id, task.project_id))
     throw new RdError(ErrorCodes.forbidden, '员工的项目授权已撤回或尚未就绪');

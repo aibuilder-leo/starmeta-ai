@@ -271,6 +271,32 @@ pnpm dev
 
 各项能力默认关闭。部署前请核对[检索范围、记忆外发授权、沙箱探针和技能安装步骤](deploy/README.md#agentkit-项目知识库)。启用原生工作沙箱后，企业交付仍由独立 Pod 验证候选提交。
 
+### AgentKit Studio 本机桌面试点
+
+仅在专用的 Apple Silicon Mac 测试账户和受信任的 Studio 源码上启用。默认关闭。此入口使用回环地址、个人工作台、真实 DSH 模型和本地 Git。它会构建并运行候选前端，独立的应用配置目录不能隔离恶意代码。不要使用生产身份、个人文件或有发布权限的仓库。企业工作台和共享服务不开放此入口。
+
+准备 Studio 应用、同一 Electron 主版本的开发壳，以及按锁文件安装依赖的 Studio 源码。Host 和构建依赖须对应 DSH `0.4.0-rc.1`。另备一个用于复现的本地仓库，`main` 指向待验收的提交。准备脚本把 Host、运行时和开发壳复制到新目录，原应用不变。每次验收从固定基线构建，仅叠加候选中 `src/client` 下的界面模块。验收对象是本机开发包，签名安装包需另做发布验收。
+
+```sh
+# STUDIO_APP、ELECTRON_APP、STUDIO_DEPS、CASE_REPO 均为上述输入的绝对路径
+run_dir="$(mktemp -d)"
+node apps/rd-server/scripts/prepare-studio-pilot.mjs --isolated \
+  --studio "$STUDIO_APP" --electron "$ELECTRON_APP" --dependencies "$STUDIO_DEPS" \
+  --base "$(git -C "$CASE_REPO" rev-parse refs/heads/main)" --out "$run_dir/host"
+export STARMATE_PROJECT_REPO="$CASE_REPO" STARMATE_PROJECT_BASE_BRANCH=main
+export STARMATE_PROJECT_NAME="AgentKit Studio" STARMATE_DATA_DIR="$run_dir/data"
+export STARMATE_RUNTIME=dsh STARMATE_STUDIO_PILOT_FILE="$run_dir/host/pilot.json"
+# 由本机服务环境提供 STARMATE_MODEL_BASE_URL、STARMATE_MODEL_NAME 和相应凭证
+pnpm dev
+```
+
+1. 在项目「产品功能地图」点「走查 Studio」。星伴结合源码整理四条受控路径，启动客户端，保存逐步截图、可见结果和本轮模型回执。核对基线、版本、路径和图片后确认启用。
+2. 从地图派活，描述可复现的用户操作和期望。星伴先在新窗口复现，再发布计划、编辑并自测。仅允许 `src/client` 下的 `.mjs` 和 `tests` 顶层的 `.test.mjs`，默认回归命令为 `node --test --test-isolation=none tests/agent-list-ui.test.mjs`，只交付本地差异。
+3. 独立验证副本检查候选提交。小审另开模型会话，选择搜索词和编辑输入，检查详情返回、筛选保留、未保存编辑和真实模型回合。判据来自窗口状态、Host 记录及模型回执。模型读取结构化观察，不读取开发者的结论或截图像素。
+4. 仅当界面反例在同一提交的另一干净窗口重现、模型与观察一致且仍有验证预算时，自动退回开发。平台检查与桌面验收共用失败预算。环境异常、证据不全、判定冲突或超出预算，均不得据此宣称修复通过。通过后由人审阅差异。可在任务「查看桌面证据」回放、放大和对比各版。
+
+停用地图可撤回授权。切换基线或验收环境后重新走查。退出后取消 `STARMATE_STUDIO_PILOT_FILE` 并重启即可关闭入口。保留专用数据目录和对应的本地仓库，截图和任务记录按项目授权读取。请勿提交本机配置、凭证或原始截图。
+
 ## KSADK 与交付沙箱
 
 使用 KSADK 的部署可先运行星伴的离线配置检查。它检查指定的管理 API、模板、管理凭据和断网设置，填写实例域名时也会校验格式。退出码 0 表示配置通过检查，2 表示配置缺失或无效。该命令不创建虚拟机，只输出检查结果。

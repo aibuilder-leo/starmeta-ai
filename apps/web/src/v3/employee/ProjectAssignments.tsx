@@ -135,7 +135,7 @@ function Assignments({ overview, refresh, shell, assigned, choices, project, onH
           {editable && removing !== id && <button type="button" className={button} disabled={busy} onClick={() => { confirm(id); setError(''); }}>移出</button>}
         </div>
         {!ready && state?.message && state.status !== 'ready' && <div className={note}>{state.message}</div>}
-        {project && <ProjectPermissionEditor employee={employee} project={target} editable={editable} shell={shell} refresh={refresh} />}
+        {project && oidcMode && <ProjectPermissionEditor employee={employee} project={target} editable={editable} shell={shell} refresh={refresh} />}
         {editable && removing === id && <>
           <div className={note}>将「{employee.name}」移出「{target.name}」？员工会退出该项目的群组，相关值守将停用，历史记录保留。</div>
           <div className="assignment-line">

@@ -107,6 +107,7 @@ export function inferTaskKind(goal: string): TaskKind {
 export const CreateSessionBody = z.object({
   requestId: z.string().min(1), goal: z.string().min(1).max(4000), taskKind: TaskKind.optional(),
   workKind: WorkKind.optional(), target: WorkTarget.optional(),
+  desktopMapRevision: ContentHash.optional(),
   /** v3 评审：只给 MR 编号，头提交由平台从代码托管回读并冻结（界面无法提供头提交）。 */
   mergeRequestIid: z.number().int().positive().optional(),
   reviewTarget: ReviewTarget.optional(),
@@ -117,6 +118,10 @@ export const CreateSessionBody = z.object({
 }).strict().superRefine((value, ctx) => {
   const workKind = value.workKind ?? (value.reviewTarget ? 'review' : undefined);
   const derivedTaskKind = value.taskKind ?? (workKind ? taskKindOf(workKind) : inferTaskKind(value.goal));
+  if (value.desktopMapRevision && (!value.projectId || value.runnerPref !== 'local' || derivedTaskKind !== 'coding'
+    || value.workKind || value.target || value.memberEmployeeIds || value.sourceTaskId || value.reviewTarget || value.mergeRequestIid)) {
+    ctx.addIssue({ code: 'custom', path: ['desktopMapRevision'], message: '桌面地图仅适用于指定项目的本机单人开发任务' });
+  }
   if (value.reviewTarget) {
     if ((value.workKind && value.workKind !== 'review') || derivedTaskKind !== 'review') {
       ctx.addIssue({ code: 'custom', path: ['reviewTarget'], message: 'Review targets require a review work item' });

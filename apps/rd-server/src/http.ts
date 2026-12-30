@@ -15,6 +15,7 @@ import { registerIntake, intakeAvailability } from './intake/http';
 import type { ProjectIntake } from './intake/service';
 import type { ProjectExplorations } from './exploration/agent';
 import { registerExplorations, explorationAvailability } from './exploration/http';
+import { DesktopCommand } from '@starmeta-ai/contracts/rd';
 import type { ReadOnlyRounds } from './chat/discussion';
 import type { WpsGroupBridge } from './p1/wps-groups';
 import type { MeetingNotes } from './chat/meeting-notes';
@@ -104,6 +105,7 @@ import type { RepositoryConnections } from './repositories/connections';
 import type { TaskCards } from './chat/task-cards';
 import { registerTaskCards } from './chat/task-card-http';
 import { P1Http, sendP1Error, type P1HttpOptions } from './p1/http';
+import type { DesktopPilot } from './desktop/pilot';
 import { corsOriginAllowed } from './startup-guard';
 import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
 import { errorSummary, log } from './log';
@@ -168,6 +170,7 @@ export interface HttpOptions {
   modelProbe?: Pick<DshChatRuntime, 'probeModel'>;
   kstaff?: KstaffReporting;
   discussion?: ReadOnlyRounds;
+  desktop?: DesktopPilot;
   wpsGroups?: Pick<WpsGroupBridge, 'source'>;
   meetingNotes?: MeetingNotes;
   personal?: PersonalAgent;
@@ -342,6 +345,22 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.get('/api/environments', async () => cp.listEnvironments());
   app.post('/api/environments/:id/config', async (req, reply) => send(reply, cp.updateEnvironment((req.params as { id: string }).id, parse(UpdateEnvironmentBody, req.body), idem(req.headers['idempotency-key']))));
+  // This pilot uses a dedicated, authenticated local operator, never a shared
+  // tenant, reverse proxy or public file URL. Image access uses normal auth.
+  const desktop = options.desktop;
+  if (desktop && !p1) {
+    app.get('/api/projects/:id/desktop', async (req, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      return desktop.view((req.params as { id: string }).id);
+    });
+    app.post('/api/projects/:id/desktop', async req =>
+      desktop.command((req.params as { id: string }).id, parse(DesktopCommand, req.body)));
+    app.get('/api/projects/:id/desktop/images/:hash', async (req, reply) => {
+      const { id, hash } = req.params as { id: string; hash: string };
+      const bytes = await desktop.image(id, hash);
+      return reply.header('Cache-Control', 'private, no-store').header('X-Content-Type-Options', 'nosniff').type('image/png').send(bytes);
+    });
+  }
   app.post('/api/projects/:id/config', async (req, reply) => {
     const { id } = req.params as { id: string };
     return send(reply, cp.updateProject(id, parse(UpdateProjectBody, req.body),
@@ -643,6 +662,7 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   app.post('/api/sessions', async (req, reply) => {
     const body = parse(CreateSessionBody, req.body);
+    if (p1 && body.desktopMapRevision) throw new RdError(ErrorCodes.unauthorized_action, '企业工作台不支持本机桌面验收');
     if (p1) return reply.code(202).send(await p1.start(req, body));
     return send(reply, cp.createSession(body, idem(req.headers['idempotency-key'])));
   });

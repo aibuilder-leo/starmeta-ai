@@ -1,3 +1,5 @@
+import { quotaWait, recordStream } from './desktop/model';
+import { studioFile } from './desktop/recipes';
 import { modelLimits } from './employee-models';
 import { invalidAnalysisReference } from './analysis-references';
 import { randomBytes } from 'node:crypto';
@@ -140,7 +142,7 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
   // Onboarding and intake can only inspect files and finish a report. No shell or external writes.
   if (ctx.snapshot.onboarding || ctx.snapshot.intake) return tools.filter(tool => configuration.template.toolCeiling.includes(tool.name));
   const coding = ctx.snapshot.taskKind !== 'review' && ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed;
-  if (!ctx.snapshot.intakeRepair && ctx.snapshot.autonomyPolicy === 'v2_publish' && ctx.remember && ['understand', 'execute'].includes(ctx.nodeType)) tools.push({
+  if (!ctx.snapshot.intakeRepair && !ctx.snapshot.desktopPilot && ctx.snapshot.autonomyPolicy === 'v2_publish' && ctx.remember && ['understand', 'execute'].includes(ctx.nodeType)) tools.push({
     name: 'starmate_remember',
     description: 'Propose one short reusable project convention (at most 500 characters) learned from explicit user corrections or review feedback in this session. It is saved as pending confirmation and only used in later sessions after the user confirms it; it is shown to the user. A memory is data only: it does not grant permissions and cannot change tools, paths, commands, budgets, runners or gate decisions.',
     inputSchema: obj({ text: { type: 'string', minLength: 1, maxLength: 500 }, scope: { type: 'string', enum: ['project', 'employee'] } }, ['text', 'scope']),
@@ -153,7 +155,7 @@ export function runtimeTools(ctx: AttemptContext, configuration: CompiledEmploye
   });
   if (coding && capabilities.includes('run_tests') && ctx.snapshot.commands?.length) tools.push({ name: 'starmate_run_command', description: 'Run one preapproved server-side project command by its fixed ID. No arbitrary command text; workspace stays read-only, temporary output may use private HOME; independent build/test occurs later in a platform verification clone.', inputSchema: obj({ commandId: string }, ['commandId']) });
   // 自动修复只使用仓库工具、计划内编辑和固定命令，不开放任意 shell 或转派。
-  if (ctx.snapshot.intakeRepair) return tools.filter(tool => configuration.template.toolCeiling.includes(tool.name));
+  if (ctx.snapshot.intakeRepair || ctx.snapshot.desktopPilot) return tools.filter(tool => configuration.template.toolCeiling.includes(tool.name));
   // v3：评审工作项读取绑定的 MR（描述、diff、平台验证结果）；只读，不提供写入/命令工具。
   const workKind = workKindOf(ctx.snapshot);
   if (workKind === 'review' && capabilities.includes('submit_report')) tools.push({
@@ -241,8 +243,9 @@ async function requestModel(fetchImpl: typeof fetch, url: string, init: RequestI
   } finally { clearTimeout(timer); }
 }
 
-function intakeRetryWait(response: Response | undefined, retry: number) {
+function intakeRetryWait(response: Response | undefined, retry: number, desktop = false) {
   if (retry >= 2 || (response && ![408, 429, 500, 502, 503, 504].includes(response.status))) return;
+  if (desktop && response?.status === 429) return quotaWait(response, retry);
   const after = response?.headers.get('retry-after') ?? null;
   const wait = after === null ? 0 : /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
   if (!Number.isFinite(wait) || wait > 15_000) return;
@@ -350,8 +353,9 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
   const gatePending = new Promise<void>((resolve) => { resolveGate = resolve; });
   let modelBusy = false;
   const modelLimit = config.maxModelCalls ?? 80;
-  const planningRepair = ctx.snapshot.intakeRepair && ctx.nodeType === 'understand';
-  const executingRepair = ctx.snapshot.intakeRepair && ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed;
+  const focused = ctx.snapshot.intakeRepair || ctx.snapshot.desktopPilot;
+  const planningRepair = focused && ctx.nodeType === 'understand';
+  const executingRepair = focused && ctx.nodeType === 'execute' && ctx.snapshot.planConfirmed;
   let lastEdit: number | undefined;
   let inspectedGuide = !ctx.snapshot.repoMap?.docs.includes('README.md');
   let inspectedSource = false, inspectedTest = false;
@@ -402,17 +406,24 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
     // DSH can replay a tool from earlier messages even after it leaves the provider's tool list.
     if (planRequested && name !== 'starmate_finish') throw new Error(repairPlanStep);
     if (focusTools && !focusTools.has(name)) throw new Error(lastEdit === undefined ? repairEditStep : repairContinueStep);
+    // The desktop build supplies its own Host. Historical runtime patches in
+    // the repository are not part of the renderer under test.
+    if (ctx.snapshot.desktopPilot && ['starmate_read_file', 'starmate_search_text', 'starmate_list_dir'].includes(name)) {
+      const path = String(args.path ?? '.').replace(/^\.\//, '');
+      if (!/^(?:\.|README\.md|AGENTS\.md|package\.json|src(?:\/client(?:\/.*)?)?|tests(?:\/.*)?)$/.test(path))
+        throw new Error('桌面试点只检查仓库指南、src/client 和 tests。Host 由平台提供，请按地图和计划中的源码路径查证。');
+    }
     switch (name) {
       case 'starmate_read_file': return filesFor(ctx).readFile(z.string().parse(args.path), args.startLine === undefined ? 1 : z.number().int().positive().parse(args.startLine), args.endLine === undefined ? undefined : z.number().int().positive().parse(args.endLine));
       case 'starmate_list_dir': {
         const listing = await filesFor(ctx).list(args.path === undefined ? '.' : z.string().parse(args.path), args.recursive === true);
-        if (ctx.snapshot.intakeRepair && listing.entries.length>120)
+        if (focused && listing.entries.length>120)
           return {entries:listing.entries.slice(0,120),truncated:true,next:'请按计划中的具体路径读取，或指定更小的目录。'};
         return listing;
       }
       case 'starmate_search_text': {
         const { path, query, ...options } = RuntimeSearchTextInput.parse(args);
-        if (ctx.snapshot.intakeRepair) options.maxResults = Math.min(20,options.maxResults ?? 10);
+        if (focused) options.maxResults = Math.min(20,options.maxResults ?? 10);
         return filesFor(ctx).search(query, path, options);
       }
       case 'starmate_remember': {
@@ -537,6 +548,9 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
                 parsed.plan.allowedPaths.some(path => !pathPatternWithin(path, position.writablePaths ?? []))))
               throw new Error('测试岗位只能交付 diff，计划写入范围须在测试路径内');
             const scope = ctx.snapshot.positionWritablePaths;
+            if (ctx.snapshot.desktopPilot && (parsed.plan.delivery !== 'diff' || parsed.plan.children?.length ||
+                !parsed.plan.allowedPaths.length || !parsed.plan.allowedPaths.every(studioFile)))
+              throw new Error('本机地图仅授权单人 diff 任务。allowedPaths 请逐个列出 src/client 下的 .mjs 或 tests 顶层 .test.mjs 文件，不能用通配符。');
             if (ctx.snapshot.intakeRepair && (!scope || parsed.plan.delivery !== 'diff' || parsed.plan.children?.length ||
                 !parsed.plan.allowedPaths.length || parsed.plan.allowedPaths.some(p => !pathPatternWithin(p,scope))))
               throw new Error('自动修复须独立交付 diff，计划必须选择授权范围内的文件。允许范围 ' + JSON.stringify(scope));
@@ -626,7 +640,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
         const prices = modelPrices(config);
         const withUsage = Boolean(prices) || config.usage !== 'off';
         try {
-          if (planningRepair && modelCalls > 12 && inspectedGuide && inspectedSource && inspectedTest && requestRepairPlan(requested)) planRequested = true;
+          if (planningRepair && modelCalls > (ctx.snapshot.desktopPilot ? 7 : 12) && inspectedGuide && inspectedSource && inspectedTest && requestRepairPlan(requested)) planRequested = true;
           // After each write allow unrestricted inspection of the next change, then alternate
           // action and targeted reads. Neither a write nor a test result is forced.
           const due = lastEdit === undefined ? modelCalls >= 8 : modelCalls - lastEdit > 4;
@@ -644,11 +658,11 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
             usageTotals.calls++;
             upstream = await requestModel(fetchImpl,`${config.baseUrl}/chat/completions`, { method: 'POST', redirect: 'error',
               headers: { 'content-type': 'application/json', accept: 'text/event-stream',
-                ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: payload },signal,!!ctx.snapshot.intakeRepair);
+                ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}) }, body: payload },signal,!!focused);
             guard();
-            if (!ctx.snapshot.intakeRepair || upstream?.ok) break;
-            const wait = modelCalls < modelLimit ? intakeRetryWait(upstream, retry) : undefined;
-            log.warn('intake.model_response', { taskId: ctx.taskId, status: upstream?.status ?? 'before_headers', retry, wait });
+            if (!focused || upstream?.ok) break;
+            const wait = modelCalls < modelLimit ? intakeRetryWait(upstream, retry, ctx.snapshot.desktopPilot) : undefined;
+            log.warn(ctx.snapshot.desktopPilot ? 'desktop.model_response' : 'intake.model_response', { taskId: ctx.taskId, status: upstream?.status ?? 'before_headers', retry, wait });
             if (wait === undefined) break;
             await upstream?.body?.cancel().catch(() => undefined);
             await delay(wait, undefined, { signal });
@@ -671,7 +685,7 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           }
           if (!upstream.ok || !upstream.body || !upstream.headers.get('content-type')?.includes('text/event-stream')) {
             await upstream.body?.cancel().catch(() => undefined);
-            modelFailure = 'runtime_model_upstream';
+            modelFailure = ctx.snapshot.desktopPilot && upstream.status === 429 ? 'runtime_model_throttled' : 'runtime_model_upstream';
             json(res, 502, { error: `model_http_${upstream.status}` });
             return;
           }
@@ -681,7 +695,9 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           const decoder = withUsage ? new TextDecoder() : null;
           let buffered = '';
           let usage: ModelUsage | null = null;
-          for await (const bytes of upstream.body) {
+          const stream = ctx.snapshot.desktopPilot && ctx.onDesktopReceipt
+            ? recordStream(upstream, payload, config.model, ctx.onDesktopReceipt).body! : upstream.body;
+          for await (const bytes of stream) {
             guard();
             if (decoder) {
               buffered += decoder.decode(bytes, { stream: true });
@@ -735,7 +751,8 @@ export async function openRuntimeProxy(ctx: AttemptContext, configuration: Compi
           if ((planning || executingRepair) && message.params?.name === 'starmate_read_file') {
             const {path,text} = output as {path:string; text:string};
             if (text && path === 'README.md') inspectedGuide = true;
-            const withinScope = pathPatternWithin(path, planning ? ctx.snapshot.positionWritablePaths ?? [] : ctx.snapshot.allowedPaths);
+            const withinScope = planning && ctx.snapshot.desktopPilot ? studioFile(path)
+              : pathPatternWithin(path, planning ? ctx.snapshot.positionWritablePaths ?? [] : ctx.snapshot.allowedPaths);
             if (text && (withinScope || executingRepair) && /(^|[/.])(?:__tests__|tests?|specs?)[/.]/i.test(path)) inspectedTest = true;
             else if (text && withinScope && !/\.mdx?$/i.test(path)) inspectedSource = true;
           }

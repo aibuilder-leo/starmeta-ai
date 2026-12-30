@@ -48,3 +48,4 @@ export { ONBOARDING_SKILLS } from './employee';
 export * from './discovery';
 export * from './goal';
 export * from './connectors';
+export * from './desktop';

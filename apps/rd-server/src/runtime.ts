@@ -1,4 +1,4 @@
-import { ErrorCodes, RdError, WPS_CONTEXT_HEADING, type QuestionAnswer, type ParallelPlan, type AnalysisMode, type AnalysisReport, type DeliveryKind, type TaskKind, type WorkKind, type ReviewReport, type ReleaseRecord, type RuntimeBinding, type RuntimeLoadReceipt, type ProjectCommand, type AcceptanceCheck, type AgentCapability, type GateAction, type GatePolicy, type GateRuleId, type AuthorizationSnapshot, type AutonomyPolicy, type ChildSessionRequest, type KnowledgeHit } from '@starmeta-ai/contracts/rd';
+import { ErrorCodes, RdError, WPS_CONTEXT_HEADING, type DesktopReceipt, type QuestionAnswer, type ParallelPlan, type AnalysisMode, type AnalysisReport, type DeliveryKind, type TaskKind, type WorkKind, type ReviewReport, type ReleaseRecord, type RuntimeBinding, type RuntimeLoadReceipt, type ProjectCommand, type AcceptanceCheck, type AgentCapability, type GateAction, type GatePolicy, type GateRuleId, type AuthorizationSnapshot, type AutonomyPolicy, type ChildSessionRequest, type KnowledgeHit } from '@starmeta-ai/contracts/rd';
 import { gitOk } from './git';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { DELIVERY_QUESTION, SCOPE_QUESTION } from './platform-questions';
 
 const RUNTIME_FAILURE_MESSAGES = {
   runtime_max_tokens: '模型输出达到令牌上限，未形成有效交付；可调整配置后重新开始',
+  runtime_model_throttled: '模型服务达到限流阈值，请稍后重试',
   runtime_model_upstream: '模型服务调用失败；请检查模型连接与授权配置',
   runtime_model_budget: '模型调用次数达到本次运行上限',
   runtime_missing_finish: '模型回合结束，但未提交结构化交付',
@@ -132,6 +133,7 @@ export interface AttemptContext {
   onToolActivity?: (activity: ToolActivity) => void;
   /** Per-attempt model usage totals (numbers only), reported once when the attempt ends. */
   onModelUsage?: (usage: ModelUsageSummary) => void;
+  onDesktopReceipt?: (receipt: DesktopReceipt) => void;
   /** DSH replaced older context with a pruned or summarized form; never carries the summary text. */
   onContextCompacted?: (event: ContextCompaction) => void;
   /** Parent-owned cost meter. Prices come from server configuration, never from model output. */
@@ -160,6 +162,7 @@ export interface AttemptContext {
     onboarding?: true;
     intake?: true;
     intakeRepair?: true;
+    desktopPilot?: true;
     baseSha?: string;
     configBinding?: RuntimeBinding;
     plan?: PlanDraft;

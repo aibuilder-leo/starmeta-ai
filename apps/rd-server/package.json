@@ -30,6 +30,7 @@
     "fastify": "^5.12.7",
     "https-proxy-agent": "7.0.6",
     "openid-client": "6.9.1",
+    "playwright-core": "1.56.1",
     "tweetnacl": "1.0.3",
     "undici": "8.11.2",
     "ws": "8.23.1",

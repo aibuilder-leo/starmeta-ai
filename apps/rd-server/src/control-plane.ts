@@ -1,3 +1,4 @@
+import type { DesktopPilot } from './desktop/pilot';
 import type { ReadOnlyRounds } from './chat/discussion';
 import { skillReview, decideSkill } from './control-plane/private-skills';
 import type { SkillDecision, TaskCardRules, ParallelRules } from '@starmeta-ai/contracts/rd';
@@ -172,6 +173,8 @@ export class ControlPlane {
       },
     };
   }
+
+  enableDesktop(pilot: DesktopPilot) { this.deps.desktop = pilot; }
 
   enableTeamReview(rounds: ReadOnlyRounds) {
     if (!rounds.simulated) this.deps.reviewRounds = rounds;

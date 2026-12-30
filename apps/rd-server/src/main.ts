@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { StudioConfig } from './desktop/studio';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openServer, publisherFromEnv, runtimeFromEnv } from './boot';
@@ -38,6 +39,7 @@ if (env.STARMATE_RUNTIME === 'dsh') {
   }
 }
 
+if (env.STARMATE_STUDIO_PILOT_FILE && !modelConfig) throw new Error('Studio 桌面试点必须启用实际 DSH 模型');
 let authToken: string;
 let allowedOrigins: string[];
 let wpsClient: ReturnType<typeof officialWpsClientFromEnv>;
@@ -82,6 +84,8 @@ const ezoneEnrollmentOwner = existingProjectOwners.find(claim => claim.projectId
 if ((repositories.ezoneEnrollment || ezoneOwnerProject) && (!repositories.ezoneEnrollment || !ezoneEnrollmentOwner)) {
   throw new Error('Ezone 后台接入需要配置预先登记的 OIDC 项目负责人');
 }
+const pilot = env.STARMATE_STUDIO_PILOT_FILE
+  ? StudioConfig.parse(JSON.parse(readFileSync(env.STARMATE_STUDIO_PILOT_FILE, 'utf8'))) : undefined;
 const opened = openServer(dataDir, {
   kstaff,
   ...(p1 ? { p1 } : {}),
@@ -94,6 +98,7 @@ const opened = openServer(dataDir, {
   projectName: env.STARMATE_PROJECT_NAME,
   runtime: modelConfig ? new DshCodingRuntime(modelConfig) : runtimeFromEnv(env),
   ...(modelConfig ? { chatRuntime: new DshChatRuntime(dataDir, modelConfig) } : {}),
+  ...(pilot && modelConfig ? { desktop: { config: pilot, model: modelConfig } } : {}),
   repositories,
   ...(githubConnectorOwner && githubConnectorAutoEnroll ? { githubConnectorOwner } : {}),
   ...(repositories.connector ? { githubConnectorAutoEnroll } : {}),

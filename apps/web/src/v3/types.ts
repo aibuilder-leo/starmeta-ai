@@ -1,4 +1,4 @@
-import type { ManualConfirmation, PersonalAvailability, TeamTaskView } from '@starmeta-ai/contracts/rd/browser';
+import type { DesktopTaskView, ManualConfirmation, PersonalAvailability, TeamTaskView } from '@starmeta-ai/contracts/rd/browser';
 import type {
   EmployeeAccess, SessionWorkOutput, FailureRetrospectiveView,
   CommandResultCounts, PersonalRepositoryPolicy, PlanReplySummary, AnalysisMode, AnalysisReport, ProjectMemoryTrail, CandidateReview, ParallelView, CodingArtifacts, EmployeeSkill, GateAction, GateRuleId, HandoffInboxItem, PreviewDeliveryVerification, PreviewRecentResult, PreviewWorkbenchInfo, PublisherMode, ReviewReport, SandboxView, SessionAttention, SourceKind, TaskKind, TaskState, WaitReason, WorkHandoffs, WorkKind, WorkTarget,
@@ -87,6 +87,7 @@ export interface AttentionHandling {
 }
 
 export interface V3Session {
+  desktop?: DesktopTaskView;
   workHandoffs?: WorkHandoffs;
   p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean; canDecideDelivery?: boolean; canMessage?:boolean;
     canAnswer?: boolean; canRetry?: boolean; canRetryDesignHandoff?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[]; canRemind?: boolean };

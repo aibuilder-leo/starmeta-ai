@@ -35,6 +35,8 @@ import {
   validateQuestionAnswers, type StoredQuestion,
 } from '../platform-questions';
 import type { PlanRow, ProjectRow, RunRow, TaskRow } from '../store';
+import { checkDesktop, desktopFeedback, desktopReceipt, reproduce } from './desktop';
+import { hasDesktopMap } from '../desktop/pilot';
 import { verifyCandidate, type VerifyResult } from '../verify';
 import {
   describeSandboxVerifyRunner, describeSelectedRunner,
@@ -494,9 +496,15 @@ export async function createSession(deps: ControlPlaneDeps, body: CreateSessionB
     const projectId = body.projectId ?? (projects.length === 1 ? projects[0]!.id : undefined);
     if (!projectId) throw new RdError(ErrorCodes.validation, '请选择项目');
     deps.store.mustProject(projectId);
+    if (body.desktopMapRevision) {
+      if (!deps.desktop || deps.state.p1Active || cardSource) throw new RdError(ErrorCodes.not_ready, '未启用本机桌面验收');
+      const view = await deps.desktop.view(projectId);
+      if (view.stale || view.busy || view.approved?.revision !== body.desktopMapRevision)
+        throw new RdError(ErrorCodes.conflict, '地图已变化或验收机正忙，请刷新后重试');
+    }
     const { assignedBody, assignment } = await assignSession(deps, reviewSessionRequest(body), projectId, cardSource);
     if (cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
-    const result = await insertSession(deps, assignedBody, body, { assignment, runnerPref: cardSource?.groupTeam ? 'local' : body.runnerPref, ...(cardSource ? { cardSource } : { teamMemberIds: body.memberEmployeeIds }) });
+    const result = await insertSession(deps, assignedBody, body, { assignment, desktopMapRevision: body.desktopMapRevision, runnerPref: cardSource?.groupTeam ? 'local' : body.runnerPref, ...(cardSource ? { cardSource } : { teamMemberIds: body.memberEmployeeIds }) });
     return { ...result, body: { ...result.body, assignment: sessionAssignment(deps, result.body.task.id) ?? assignment } };
   });
 }
@@ -851,6 +859,10 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
           task.id, id, lead ? 'lead' : 'member', lead ? 'working' : 'invited', new Date().toISOString());
         if (!lead) deps.store.database.run('INSERT INTO session_team_selection VALUES(?,?)', task.id, id);
       }
+    }
+    if (session?.desktopMapRevision) {
+      if (!deps.desktop || sandbox || session.p1Start) throw new RdError(ErrorCodes.not_ready, '本机桌面验收不可用');
+      deps.desktop.bind(deps.store.mustTask(task.id), session.desktopMapRevision);
     }
     if (session?.cardSource) bindCardTeam(deps.store, deps.store.mustTask(task.id), session.cardSource);
     deps.store.createWorkflow(task.id, SINGLE_NODE_TYPES);
@@ -1335,6 +1347,8 @@ export async function recoverSession(deps: ControlPlaneDeps, ref: string, body: 
     authority.assertCurrentTaskAuthorization(deps, task);
     if (deps.store.mustEmployee(task.employee_id).state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工当前不能继续任务');
     const target = body.runner ?? task.selected_runner ?? (task.runner_pref === 'cloud' ? 'cloud' : 'local');
+    if (target !== 'local' && hasDesktopMap(deps.store, task.id))
+      throw new RdError(ErrorCodes.unauthorized_action, '桌面验收仅支持本地执行');
     const project = deps.store.mustProject(task.project_id);
     if (target === 'cloud' && (JSON.parse(project.settings_json) as { cloudAllowed?: boolean }).cloudAllowed !== true) {
       throw new RdError(ErrorCodes.conflict, '该项目不允许云端运行');
@@ -1628,7 +1642,8 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
   const project = shared.projectSnapshot(deps, task);
   const environment = (project as ProjectRow & { environment?: EnvironmentDefinition }).environment ?? shared.environment(deps);
   const currentEnvironment = shared.environment(deps);
-  const diffOnly = isDiffOnlyCard(task);
+  const desktopPilot = hasDesktopMap(deps.store, task.id);
+  const diffOnly = isDiffOnlyCard(task) || desktopPilot;
   const analysisCard = task.work_kind === 'analysis' && task.analysis_mode === 'code_only' && task.source_kind === 'task_card'
     ? CardSource.parse(JSON.parse(task.source_ref_json)) : undefined;
   const onboarding = isOnboardingCard(analysisCard);
@@ -1658,7 +1673,8 @@ function runtimeSnapshot(deps: ControlPlaneDeps, task: TaskRow, plan?: PlanRow):
       children: (JSON.parse(plan.extras_json) as { children?: ChildSessionRequest[] }).children ?? [] } : undefined,
     notes, rework: inputs.filter(item => item.kind === 'review'),
     previousReport: previousReport ? { source: 'untrusted_previous_report', deliveryVersion: previousReport.delivery_version, reportHash: previousReport.sha256, report: JSON.parse(previousReport.data_json) as ReviewReport } : undefined,
-    failureEvidence: { evidence: deps.store.latestEvidence(task.id) ?? null, failure: task.failure_json ? JSON.parse(task.failure_json) as unknown : null },
+    ...(desktopPilot ? { desktopPilot: true as const } : {}),
+    failureEvidence: { ...(desktopPilot ? { desktop: desktopFeedback(deps, task) } : {}), evidence: deps.store.latestEvidence(task.id) ?? null, failure: task.failure_json ? JSON.parse(task.failure_json) as unknown : null },
     memories: deps.store.knowledge.frozenMemories(task.id).map(({ id, revision, text }) => ({ id, revision, text })),
     skills: (JSON.parse(task.skill_set_json) as FrozenSkill[]).map((item) => deps.skillCatalog.load(item)),
     // v3 分析 / 发布：把登记系统（只含 id、类别、名称）放进任务输入，模型才能选择 systemId。
@@ -1762,6 +1778,17 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     taskId: task.id, runId: run.id, nodeId: node.id, kind: 'agent', epoch: task.lease_epoch,
     ...(task.autonomy_policy === 'v2_publish' ? { location: runner.kind, runnerId: runner.id } : {}) });
   deps.store.systemPatch(task.id, { checkpoint: 'understand' });
+  const ask = (questions: StoredQuestion[], title: string) => {
+    deps.store.finishAttempt(attempt.id, 'exited', 'ask');
+    deps.store.patchNode(node.id, { status: 'waiting', ended_at: null });
+    enterWait(deps, task.id, 'ask');
+    deps.store.openHuman(task.id, 'question', { title, questions });
+    deps.store.event({ taskId: task.id, runId: run.id, type: 'question.asked', payload: { questions, runId: run.id, summary: '提出澄清问题' } });
+    deps.store.event({ taskId: task.id, runId: run.id, type: 'request.opened', payload: { type: 'question', summary: title } });
+  };
+  const clarification = await reproduce(deps, task);
+  authority.assertEpoch(deps, task.id, task.lease_epoch);
+  if (clarification) return ask([clarification], '请补充 Studio 复现条件');
   const project = shared.projectSnapshot(deps, task);
   const place = deps.workspace.readView({ repoPath: sandboxes.childInputRepository(deps, task, project), publicNumber: task.public_number, baseSha: task.base_sha! });
   const rememberEnabled = await memory.canRemember(task);
@@ -1783,6 +1810,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     onLoadReceipt: (receipt) => { authority.assertEpoch(deps, task.id, task.lease_epoch); deps.store.saveRuntimeReceipt(task.id, attempt.id, receipt); },
     onToolActivity: (activity) => recordToolActivity(deps, task.id, run.id, activity),
     onModelUsage: (usage) => recordModelUsage(deps, task.id, run.id, usage),
+    onDesktopReceipt: desktopReceipt(deps, task, attempt.id, 'understand'),
     onContextCompacted: (event) => recordContextCompaction(deps, task.id, run.id, event),
     ...(rememberEnabled ? { remember: (text: string, scope: 'project' | 'employee', callId: string) => memory.remember(deps, task, run.id, text, scope, callId) } : {}),
     snapshot: runtimeSnapshot(deps, deps.store.mustTask(task.id)),
@@ -1816,24 +1844,20 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     const trustedRuntime = runner.kind === 'cloud' ? deps.remoteRunner.client instanceof FakeRemoteClient : deps.runtime instanceof FakeRuntime;
     const questions = result.questions.slice(0, 3).map((question) =>
       (trustedRuntime ? platformQuestion(question) : undefined) ?? untrustedQuestion(question));
-    deps.store.finishAttempt(attempt.id, 'exited', 'ask');
-    deps.store.patchNode(node.id, { status: 'waiting', ended_at: null });
-    enterWait(deps, task.id, 'ask');
-    deps.store.openHuman(task.id, 'question', { title: '需要你澄清', questions });
-    deps.store.event({ taskId: task.id, runId: run.id, type: 'question.asked', payload: { questions, runId: run.id, summary: '提出澄清问题' } });
-    deps.store.event({ taskId: task.id, runId: run.id, type: 'request.opened', payload: { type: 'question', summary: '需要你澄清' } });
-    return;
+    return ask(questions, '需要你澄清');
   }
   if (result.type !== 'plan') throw new RdError(ErrorCodes.unauthorized_action, '理解阶段不能改代码或提交交付');
   deps.store.finishAttempt(attempt.id, 'exited', 'plan');
   let draft = { ...result.plan };
+  const desktopTask = hasDesktopMap(deps.store, task.id);
+  if (desktopTask) draft.delivery = 'diff';
   if (isDiffOnlyCard(task) && (draft.delivery === 'push' || draft.delivery === 'merge_request')) draft.delivery = 'diff';
   // The worker only proposes a diff. Freely supplied model plans cannot grant publication.
   if (soloRepair && !task.parent_task_id && draft.delivery === 'diff' && authority.intakeForTask(task)?.repairTarget === 'ezone-review')
     draft.delivery = 'merge_request';
   delete draft.parallel;
-  const acceptedParallel = context.resolveDelegation?.(draft) ?? proposal?.finish(draft.allowedPaths);
-  if (soloRepair || proposal || group) delete draft.children;
+  const acceptedParallel = desktopTask ? undefined : context.resolveDelegation?.(draft) ?? proposal?.finish(draft.allowedPaths);
+  if (desktopTask || soloRepair || proposal || group) delete draft.children;
   if (acceptedParallel) draft = { ...draft, parallel: acceptedParallel, children: acceptedParallel.lanes.map(lane => ({
     childKey: lane.key, goal: lane.subject, allowedPaths: lane.writeScopes, dependsOn: lane.dependsOn, runnerPref: 'local',
   })) };
@@ -2009,6 +2033,8 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
   deps.store.systemPatch(fresh.id, { checkpoint: 'execute' });
   const rememberEnabled = await memory.canRemember(fresh);
   // v3：执行阶段的文件写入与命令都在沙箱内；提供方不可用时在模型回合前失败关闭。
+  await reproduce(deps, fresh);
+  authority.assertEpoch(deps, fresh.id, fresh.lease_epoch);
   const reworkSeed = sandboxes.reworkSandboxSeed(deps, fresh, run);
   const sandbox = await sandboxes.attemptSandbox(deps, fresh, reworkSeed);
   const review = await reviewRuntime(deps, fresh);
@@ -2028,6 +2054,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
     onLoadReceipt: (receipt) => { authority.assertEpoch(deps, fresh.id, fresh.lease_epoch); deps.store.saveRuntimeReceipt(fresh.id, attempt.id, receipt); },
     onToolActivity: (activity) => recordToolActivity(deps, fresh.id, run.id, activity),
     onModelUsage: (usage) => recordModelUsage(deps, fresh.id, run.id, usage),
+    onDesktopReceipt: desktopReceipt(deps, fresh, attempt.id, 'execute'),
     onContextCompacted: (event) => recordContextCompaction(deps, fresh.id, run.id, event),
     ...(rememberEnabled ? { remember: (text: string, scope: 'project' | 'employee', callId: string) => memory.remember(deps, fresh, run.id, text, scope, callId) } : {}),
     snapshot: runtimeSnapshot(deps, fresh, plan),
@@ -2236,6 +2263,8 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
     const selectedRunner = describeSelectedRunner();
     deps.store.audit('verify.runner', `项目命令执行单元 ${selectedRunner.id}@${selectedRunner.version}`, { taskId: fresh.id });
   }
+  const desktopBlock = await checkDesktop(deps, fresh, result);
+  authority.assertEpoch(deps, fresh.id, fresh.lease_epoch);
   const deliveryVersion = fresh.delivery_version > 0 ? fresh.delivery_version : 1;
   const evidence = deps.store.insertEvidence({
     taskId: fresh.id,
@@ -2263,9 +2292,10 @@ async function runVerify(deps: ControlPlaneDeps, task: TaskRow): Promise<void> {
       tests: result.tests,
       passed: result.passed,
       evidenceId: evidence.id,
-      summary: result.passed ? '平台验证通过' : '平台验证未通过',
+      summary: desktopBlock ? '验证环境受阻 · ' + desktopBlock : result.passed ? '平台验证通过' : '平台验证未通过',
     },
   });
+  if (desktopBlock) throw new RdError(ErrorCodes.not_ready, desktopBlock);
   if (!result.passed) {
     const budget = inheritBudget(shared.budgetOf(fresh));
     budget.verifyFails += 1;
