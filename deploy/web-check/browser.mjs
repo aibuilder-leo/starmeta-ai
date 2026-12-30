@@ -8,7 +8,7 @@ let plan;
 const origin = 'http://127.0.0.1:5173';
 
 const sensitive = /password|api.?key|secret|access.?token|authorization|bearer\s|private.?key|cookie|密码|令牌|密钥|验证码|凭证|手机号|邮箱|[\w.-]+@[\w.-]+\.\w+/i;
-const risk = /删除|移除|发送|提交|购买|支付|充值|保存|部署|发布|合并|确认|执行|派发|授权|注册|登录|登出|退出|邀请|上传|下载|清[空除]|同步|绑定|重置|注销|启用|停用|审批|通过申请|归档|撤销|新建群组|接入项目|新建项目|创建项目|分享|反馈|保存|重试|更改权限|移出|允许检出|外发|终止|导出|打印|订阅|新建|新增|立即开通|创建|下单|运行任务|更新配置|加入|开启|终止|通知|更改|退出|\b(new|export|print|record|generate|void|create|add\s+\w+|unsubscribe|subscribe|join|launch|enable|disable|start job|connect|execute|terminate|delete|remove|destroy|clear|submit|send|publish|buy|pay|order|checkout|save|install|deploy|merge|upload|download|login|logout|register|invite|sync|confirm|sign in|sign out|share|archive|reset|approve|purchase)\b/i;
+const risk = /删除|移除|重命名|改名|发送|提交|购买|支付|充值|保存|部署|发布|合并|确认|执行|派发|授权|注册|登录|登出|退出|邀请|上传|下载|清[空除]|同步|绑定|重置|注销|启用|停用|审批|通过申请|归档|撤销|新建群组|接入项目|新建项目|创建项目|分享|反馈|保存|重试|更改权限|移出|允许检出|外发|终止|导出|打印|订阅|新建|新增|立即开通|创建|下单|运行任务|更新配置|加入|开启|终止|通知|更改|退出|\b(new|rename|export|print|record|generate|void|create|add\s+\w+|unsubscribe|subscribe|join|launch|enable|disable|start job|connect|execute|terminate|delete|remove|destroy|clear|submit|send|publish|buy|pay|order|checkout|save|install|deploy|merge|upload|download|login|logout|register|invite|sync|confirm|sign in|sign out|share|archive|reset|approve|purchase)\b/i;
 const text = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const safe = s => sensitive.test(s) ? '[隐藏]' : s.slice(0, 240);
 const isUnsafe = el => el.evaluate(node => ({
@@ -237,7 +237,10 @@ export async function openPreview(browser, entry, dev, base = origin) {
 
 const cleanLine = s => s && s.length <= 110 && !sensitive.test(s) &&
   !/[a-z0-9_-]{32,}|(?:\/home|\/Users|\/workspace|\/private\/var)\//i.test(s);
-const contentLines = async page => (await page.locator('body').innerText()).split('\n').map(text).filter(cleanLine);
+// A ticking clock alone does not prove we reached another view.
+const clockOnly = /^(?:上午|下午|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?$/i;
+const contentLines = async page => (await page.locator('body').innerText()).split('\n').map(text)
+  .filter(s => cleanLine(s) && !clockOnly.test(s));
 const cosmetics = /外观|深浅|主题|收起|折叠|展开导航|返回|关闭|刷新|退出|撤销|\b(theme|dark mode|collapse|close|back|refresh|reload|undo)\b/i;
 
 // Rank structural navigation ahead of incidental controls. Only follow a

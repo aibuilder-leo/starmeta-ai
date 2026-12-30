@@ -158,13 +158,13 @@ test('列表式页签以原标识和可见名称绑定，拒绝热替换、表�
   let replaced = false;
   const server = createServer((_req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end(`<ul><li data-tab="inbox" class="active">收件箱</li>
+    res.end(`<ul><li data-tab="inbox" class="active" onclick="document.querySelector('time').textContent='10:15:09 PM'">收件箱</li>
       <li data-tab="schedule" onclick="document.querySelector('h1').textContent='本周日程'"><i></i> ${replaced ? '通讯录' : '日程'}</li>
       <li data-tab="delete">清理</li><li data-tab="../a">路径</li>
       <li data-tab="submit"><button>提交</button></li></ul>
       <ul><li data-tab="single">单项</li></ul>
       <form><ol><li data-tab="a">A</li><li data-tab="b">B</li></ol></form>
-      <h1>收件箱</h1><button>Add meeting</button>`);
+      <time>10:15:08 PM</time><h1>收件箱</h1><button>Add meeting</button><button>Rename folder</button>`);
   });
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -178,7 +178,8 @@ test('列表式页签以原标识和可见名称绑定，拒绝热替换、表�
     expect(tabs[0]!.pressed).toBeUndefined();
     expect(tabs[2]!.blocked).toBe(true);
     expect(visible.find(c => c.name === 'Add meeting')?.blocked).toBe(true);
-    const scenes = await explore(browser, '/', false, visible, tabs.slice(1), base);
+    expect(visible.find(c => c.name === 'Rename folder')?.blocked).toBe(true);
+    const scenes = await explore(browser, '/', false, visible, tabs, base);
     expect(scenes).toMatchObject([{ via: tabs[1]!.key, title: '本周日程', labels: ['本周日程'] }]);
     replaced = true;
     expect(await explore(browser, '/', false, visible, [tabs[1]], base)).toEqual([]);
