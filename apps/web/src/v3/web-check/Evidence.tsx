@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import type { WebMap, WebRoute, WebRun, WebWalk } from '@starmeta-ai/contracts/rd/browser';
 import { rdFetch } from '../../rd-transport';
 import { Dialog } from '../ui';
+import { WorkspaceIcon } from '../shell/WorkspaceIcon';
+import { states, type Item } from './path-items';
 
 export const short = (s: string) => s.replace(/^sha256:/, '').slice(0, 8);
 export const endpoint = (id: string) => '/api/projects/' + encodeURIComponent(id) + '/web-check';
@@ -9,7 +11,7 @@ const file = (id: string, hash: string) => endpoint(id) + '/evidence/' + encodeU
 const at = (stamp: string) => new Date(stamp).toLocaleString('zh-CN', { hour12: false });
 export const statuses = { running: '执行中', draft: '待确认', passed: '走查通过', reproduced: '已复现', review: '待审查',
   blocked: '已受阻', stopped: '已停止', failed: '已停止返工' };
-const phases = { discover: '建图', walk: '首次走查', replay: '独立复现', verify: '独立验收' };
+const phases = { preview: '候选实拍', discover: '建图', walk: '首次走查', replay: '独立复现', verify: '独立验收' };
 const roles = { map: '建图', locate: '定位', repair: '修复', judge: '独立验收' };
 const decisions = { checking: '验收中', accepted: '通过', rejected: '退回返工', blocked: '受阻' };
 const result = { pass: '通过', blocked: '受阻', fail: '未通过' };
@@ -19,7 +21,7 @@ export const stepLabels = (route: WebRoute, map: WebMap) => route.actions.map(([
     map.controls.find(c => c.key === key)?.name + (value ? ' → ' + value : '')));
 export const rules = (route: WebRoute, map: WebMap) => route.expect.map(([key, op, value]) =>
   (key === 'page' ? '页面' : map.controls.find(c => c.key === key)?.name) + ' · ' +
-  ({ text: '包含', absent: '不含', content: '结果', value: '值', checked: '勾选', selected: '选项', pressed: '选中', visible: '可见' }[op]) +
+  ({ section: '定位并看到标题', text: '包含', absent: '不含', content: '结果', value: '值', checked: '勾选', selected: '选项', pressed: '选中', visible: '可见' }[op]) +
   ' ' + (value === 'true' ? '是' : value === 'false' ? '否' : value || '空'));
 
 export function Shot({ project, address, label }: { project: string; address: string; label: string }) {
@@ -38,49 +40,74 @@ export function Shot({ project, address, label }: { project: string; address: st
     <img src={frame.url} alt={label}/> : <span role="alert">无法读取证据</span>;
 }
 
-export function Playback({ project, map, route, walk }: { project: string; map: WebMap; route: WebRoute; walk?: WebWalk }) {
-  const frames = walk?.frames ?? [{ at: map.at, action: '建图时的入口实拍', image: map.entry, observations: [] }];
+const two = (n: number) => String(n).padStart(2, '0');
+
+export function Playback({ project, item, map, phase }: { project: string; item: Item; map?: WebMap; phase?: string }) {
+  const { frames, route, walk, restricted, scene } = item;
   const [page, show] = useState(frames.length - 1);
   const [playing, play] = useState(false);
   const [zoom, expand] = useState(false);
   const index = Math.min(page, frames.length - 1);
   const frame = frames[index]!;
+  const go = (n: number) => { play(false); show(n); };
   useEffect(() => {
     if (!playing) return;
     const handle = window.setTimeout(() => {
       if (index < frames.length - 1) show(index + 1);
       else play(false);
-    }, 1500);
+    }, 1650);
     return () => window.clearTimeout(handle);
   }, [playing, index, frames.length]);
   const player = <>
-    <div className="wc-track">
-      <span>{index + 1} / {frames.length}</span>
-      <input aria-label="回放步骤" type="range" min={0} max={frames.length - 1} value={index}
-        disabled={frames.length === 1} onChange={e => { play(false); show(Number(e.target.value)); }}/>
-      <button disabled={!index} aria-label="上一步" onClick={() => { play(false); show(index - 1); }}>‹</button>
-      <button disabled={frames.length === 1} aria-label={playing ? '暂停回放' : '播放步骤'}
-        onClick={() => { if (!playing && index === frames.length - 1) show(0); play(!playing); }}>{playing ? 'Ⅱ' : '▶'}</button>
-      <button aria-label="下一步" disabled={index === frames.length - 1} onClick={() => { play(false); show(index + 1); }}>›</button>
+    {frames.length > 1 && <div className="wc-track">
+      <span>{two(index + 1)} <small>/ {two(frames.length)}</small></span>
+      <div role="group" aria-label="回放步骤">
+        {frames.map((f, i) => <button key={i} data-complete={i < index} aria-current={i === index ? 'step' : undefined}
+          title={f.action} aria-label={'画面 ' + (i + 1) + ' ' + f.action} onClick={() => go(i)}/>)}
+      </div>
+      <button disabled={!index} aria-label="上一步" onClick={() => go(index - 1)}><WorkspaceIcon name="chevron" size={16}/></button>
+      <button className="wc-play" aria-label={playing ? '暂停回放' : '播放步骤'}
+        onClick={() => { if (!playing && index === frames.length - 1) show(0); play(!playing); }}>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden>
+          <path d={playing ? 'M3 2h3v12H3zM10 2h3v12h-3z' : 'M4 2v12l10-6z'}/></svg>
+      </button>
+      <button disabled={index === frames.length - 1} aria-label="下一步" onClick={() => go(index + 1)}><WorkspaceIcon name="chevron" size={16}/></button>
+    </div>}
+    <div className="wc-action" aria-live="polite">
+      <strong>{frame.action}</strong>
+      {frame.state && <p>{frame.state}</p>}
+      {frame.observations.map((o, n) => <div data-state={o.ok ? 'pass' : 'fail'} key={n}>
+        {o.ok ? '✓' : '×'} {o.check} · {o.actual || '空'}{!o.ok && <span>（预期 {o.expected || '空'}）</span>}</div>)}
+      {!walk && !scene && !restricted && route && <p>仅有入口实拍，重新建图可补拍候选步骤。</p>}
     </div>
-    <strong className="wc-action">{frame.action}</strong>
   </>;
   return <>
-    <div className="wc-flex"><code>{route.id.toUpperCase()}</code><span data-state={walk?.outcome}>{outcome(walk)}</span></div>
-    <h3>{route.title}</h3>
+    <div className="wc-flex wc-meta">
+      {route && <code>{route.id.toUpperCase()}</code>}
+      <small title={item.area}>{item.area}</small>
+      <span data-state={item.status} className="wc-label">{states[item.status]}</span>
+    </div>
+    <h3>{item.title}</h3>
     <button className="wc-picture" aria-label="放大浏览器实拍" onClick={() => expand(true)}>
-      <Shot project={project} address={frame.image} label={frame.action}/><b>↗</b>
+      <Shot project={project} address={frame.image} label={frame.action}/>
+      <b><svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" fill="none" strokeWidth="1.5" aria-hidden>
+        <path d="M9 7l5-5m-5 0h5v5M7 9l-5 5m0-5v5h5"/></svg></b>
     </button>
     {player}
-    {walk?.note && <div role="alert">{walk.note}</div>}
-    <div className="wc-rule"><strong>验收标准</strong><p>{route.goal}</p>
-      {walk ? frames.at(-1)?.observations.map((o, n) =>
-        <div data-state={o.ok ? 'pass' : 'fail'} key={n}>{o.ok ? '✓' : '×'} {o.check} · {o.actual || '空'}
-          {!o.ok && <div>预期 {o.expected || '空'}</div>}</div>) :
-        <><ol>{stepLabels(route, map).map((s, n) => <li key={n}>{s}</li>)}</ol><p>{rules(route, map).join('、')}</p></>}
+    {walk?.note && <p role="alert">{walk.note}</p>}
+    <div className="wc-rule">
+      {route && map ? <><strong><WorkspaceIcon name="goal" size={16}/>验收标准</strong><p>{route.goal}</p>
+        <details><summary>操作与断言 · {route.actions.length} 步</summary>
+          <ol>{stepLabels(route, map).map((s, n) => <li key={n}>{s}</li>)}</ol><p>{rules(route, map).join('、')}</p>
+        </details></> : restricted ?
+        <><strong><WorkspaceIcon name="shield" size={16}/>受限入口</strong>
+          <p>仅记录所在页面，没有点击这个控件。外部链接、写入、下载和身份操作均不进入自动走查。</p></> :
+        <><strong><WorkspaceIcon name="compass" size={16}/>浏览器观察</strong>
+          {scene && index === 1 && scene.labels.length > 0 && <p>{scene.labels.slice(0, 3).join(' · ')}</p>}
+          <p>尚未生成可独立核对的预期。仅保留现场，不计入走查结论。</p></>}
+      <small title={frame.image}>{phase ?? (route && walk ? '建图实拍' : '隔离预览')} · {at(frame.at)} · {short(frame.image)}</small>
     </div>
-    <small title={frame.image}>{at(frame.at)} · SHA-256 {short(frame.image)}</small>
-    <Dialog open={zoom} title={route.title} onClose={() => expand(false)} size="lg">
+    <Dialog open={zoom} title={item.title} onClose={() => expand(false)} size="lg">
       <div className="wc wc-zoom"><Shot project={project} address={frame.image} label={frame.action}/>{player}
         <code>{frame.image}</code></div>
     </Dialog>
@@ -103,7 +130,7 @@ function Patch({ project, address }: { project: string; address: string }) {
 }
 
 export function Receipts({ run, onWalk }: { run: WebRun; onWalk: (walk: WebWalk) => void }) {
-  return <section className="wc-panel wc-receipts">
+  return <section id="wc-evidence" className="wc-panel wc-receipts">
     <div className="wc-flex"><h3>执行记录</h3><span>{at(run.startedAt)}</span></div>
     {run.candidates.map(c => <div className="wc-row" key={c.sha}>
       <strong>第 {c.attempt} 版修改 · {decisions[c.status]}</strong>
@@ -111,10 +138,10 @@ export function Receipts({ run, onWalk }: { run: WebRun; onWalk: (walk: WebWalk)
     </div>)}
     {run.passes.map(p => <div key={p.id} className="wc-row">
       <strong>{phases[p.phase]}</strong><code title={p.sha}>{short(p.sha)}</code>
-      <span title={p.sandbox}>{p.browser}</span>{p.walks.map(w => <button key={w.id} data-state={w.outcome} onClick={() => onWalk(w)}>
-        {w.route.toUpperCase()}{w.variant ? ' 变体' : ''} · {outcome(w)}</button>)}
+      <span title={p.sandbox}>{p.browser}</span>{p.startupRetries && <span>启动重试 {p.startupRetries} 次</span>}{p.walks.map(w => <button key={w.id} disabled={!run.mapRevision} data-state={p.phase === 'preview' && w.outcome === 'pass' ? 'captured' : w.outcome} onClick={() => onWalk(w)}>
+        {w.route.toUpperCase()}{w.variant ? ' 变体' : ''} · {p.phase === 'preview' ? (w.outcome === 'pass' ? '实拍' : w.outcome === 'fail' ? '差异' : '受阻') : outcome(w)}</button>)}
     </div>)}
-    <details><summary>模型回执与运行版本 · {run.calls.length} 次调用</summary>
+    <details><summary>模型回执与运行版本 · {run.calls.length} 份回执</summary>
       <p>运行 {run.id} · 员工 {run.employeeId} / {run.employeeRevision} · 环境 {run.environment}</p>
       {run.worker && <p>浏览器镜像 {run.worker}</p>}
       {run.triggeredBy && <p>变更复查授权来自运行 {run.triggeredBy}</p>}

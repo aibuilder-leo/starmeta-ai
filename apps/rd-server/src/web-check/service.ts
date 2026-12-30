@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ContentHash, ErrorCodes, RdError, requestHash, WebMap, WebMapBody, WebRun,
+import { ContentHash, ErrorCodes, RdError, requestHash, WebMap, WebMapBody, WebRun, WebSurvey,
   type WebCheckCommand, type WebCheckView } from '@starmeta-ai/contracts/rd';
 import type { ControlPlane } from '../control-plane';
 import { employeeProjectPermission } from '../p1/employee-project-permissions';
@@ -12,7 +12,7 @@ import { probe } from './probe';
 import { hash, head, now, requireWeb, WebBlocked, WebSource } from './source';
 
 export type Owner = { projectId: string; user: string; issuer: string; requireOwner(employeeId?: string): void };
-type Position = { source: 'github' | 'checkout'; sha: string; repoPath: string };
+type Position = { source: 'github' | 'checkout'; sha: string; repoPath: string; prepare?: (signal: AbortSignal) => Promise<void> };
 type Job = { position: Position; owner: Owner; run: WebRun; key: string; controller: AbortController; pending?: Promise<void> };
 type Follow = { owner: Owner; key: string; run: WebRun; seen: Set<string>; until: number; timer?: NodeJS.Timeout };
 type Lease = { sandboxId?: string; taskId: string; key: string };
@@ -114,7 +114,9 @@ export class WebChecks {
 
   private async position(owner: Owner, employeeId: string): Promise<Position> {
     const { project, environment } = this.permission(owner, employeeId, false);
-    const latest = this.enterprise && await this.cp.webCheckHead(owner.projectId, employeeId);
+    const latest = this.enterprise && await this.cp.webCheckHead(owner.projectId, employeeId).catch(() => {
+      throw new WebBlocked('无法核对仓库访问权限或默认分支。请重试，或检查项目绑定。未使用旧提交');
+    });
     if (this.closing || this.permission(owner, employeeId, false).environment !== environment) throw denied();
     if (latest) return { ...latest, source: 'github' };
     return { source: 'checkout', repoPath: project.repo_path, sha: head(project.repo_path, project.base_branch, this.home) };
@@ -144,7 +146,9 @@ export class WebChecks {
         view.source = position.source;
         view.sha = position.sha;
         view.enabled = !job;
-      } catch { view.reason = '无法核实登记的基线、读取权限或模型配置，已暂停新任务'; }
+      } catch (error) {
+        view.reason = error instanceof WebBlocked ? error.message : '无法确认员工授权、模型或本地检出，请核对项目运行设置';
+      }
     }
     if (this.key(owner) !== key) throw denied();
     return view;
@@ -300,6 +304,11 @@ export class WebChecks {
     }, 1500);
     try {
       const protectedPaths = await check();
+      if (job.position.prepare) {
+        announce('正在同步已确认的 GitHub 提交，首次检出可能需要几分钟');
+        try { await job.position.prepare(signal); }
+        catch { throw new WebBlocked('未能同步确认的 GitHub 提交。请检查仓库连接并重试，未使用旧版本'); }
+      }
       const { model } = guard();
       const repo = new WebSource(job.position.repoPath, this.home, run.id, run.sha, protectedPaths);
       const ask = dshAsk(this.home, model, signal, call => { run.calls.push(call); persist(); }, check);
@@ -308,7 +317,7 @@ export class WebChecks {
         paths: (WebMap['routes'][number] & { variant: boolean })[]) => {
         await check();
         const result = await probe(this.provider, { id: run.id, employeeId, signal, phase, repo, sha, paths,
-          preview: preview.preview, entryPath: preview.entryPath, controls: map?.controls ?? [], save,
+          preview: preview.preview, site: preview.site, entryPath: preview.entryPath, controls: map?.controls ?? run.survey?.controls ?? [], save,
           persist: sandboxId => {
             lease.sandboxId = sandboxId;
             this.store.setSetting(leaseKey(projectId), lease);
@@ -316,6 +325,7 @@ export class WebChecks {
         run.passes.push(result.pass);
         persist();
         await check();
+        if (result.blocked) throw new WebBlocked(result.blocked);
         return result;
       };
       if (map) {
@@ -323,20 +333,33 @@ export class WebChecks {
           message => { if (run.status === 'running') announce(message); else run.message = message; }, save);
         await check(true);
       } else {
-        announce('正在独立环境打开预览，查找可用的按钮和输入框。');
-        const { controls, labels, pass } = await execute('discover', run.sha, []);
-        requireWeb(controls.some(c => !c.blocked), '未发现可安全交互的入口，请核对测试身份或预览');
-        announce('正在结合页面和已有测试，整理常用操作。');
-        const routes = await mapPaths(ask, controls, labels, 'titles' in preview ? preview.titles : '');
+        announce('正在独立环境打开预览，查找可用的按钮、输入框和子页面。');
+        const { controls, scenes, labels, pass } = await execute('discover', run.sha, []);
+        run.survey = WebSurvey.parse({ entry: pass.entry, controls, scenes, hints: preview.hints,
+          preview: preview.preview, site: preview.site, entryPath: preview.entryPath, sources: preview.sources });
+        requireWeb(controls.some(c => !c.blocked && !c.readOnly), '没有可安全操作的入口，请核对测试身份或预览');
+        announce(`已实拍入口和 ${scenes.length} 个页面状态，正在结合已有测试整理常用操作。`);
+        const routes = await mapPaths(ask, controls, labels, 'titles' in preview ? preview.titles : '', scenes);
+        // Preview only in the isolated, write-blocked browser. A sample can never
+        // serve as the baseline or the independent verdict of a confirmed run.
+        const samples = [];
+        for (let i = 0; i < routes.length; i += 5) {
+          const batch = routes.slice(i, i + 5).map(route => ({ ...route, variant: false }));
+          announce(`已归纳 ${routes.length} 条候选，正在逐步实拍第 ${i + 1} 至 ${i + batch.length} 条`);
+          const result = await execute('preview', run.sha, batch);
+          samples.push(...result.pass.walks);
+        }
         await check(true);
-        const content = WebMapBody.parse({ projectId, sha: run.sha, environment: run.environment, at: now(), entry: pass.entry,
-          preview: preview.preview, entryPath: preview.entryPath, sources: preview.sources, controls, routes, discovery: run.calls.at(-1) });
+        const content = WebMapBody.parse({ ...run.survey, projectId, sha: run.sha, environment: run.environment, at: now(),
+          samples, routes, discovery: run.calls.at(-1) });
         run.mapRevision = requestHash(content);
         const draft = WebMap.parse({ ...content, revision: run.mapRevision });
         this.store.setSetting(mapKey(key, draft.revision), draft);
         this.store.setSetting(key, { ...this.index(key), map: draft.revision });
+        delete run.survey;
         run.status = 'draft';
-        run.message = '已整理出 ' + routes.length + ' 条操作路径。请选出要检查的路径，核对预期结果。';
+        const captured = samples.filter(w => w.outcome !== 'blocked').length;
+        run.message = `已实拍 ${captured} / ${routes.length} 条候选路径。请选出要检查的路径，核对预期结果。`;
       }
     } catch (error) {
       run.status = controller.signal.aborted ? 'stopped' : 'blocked';

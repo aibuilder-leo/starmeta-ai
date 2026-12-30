@@ -118,6 +118,34 @@ it('checks a mounted public repository in an enterprise workbench without using 
   for(const [,options] of fetchImpl.mock.calls) expect(new Headers(options?.headers).has('authorization')).toBe(false);
 });
 
+it('reads a public tip without cloning and fetches the matching commit only for the authorized job', async () => {
+  const connector = new GithubConnector('another/installation', 'https://connector.invalid', 'fixture-only');
+  const checkout = vi.fn<NonNullable<RepositoryOptions['anonymousCheckout']>>(async (_home, dir) => {
+    execFileSync('git', ['clone', '-q', '--bare', upstream, dir]);
+  });
+  const { cp, upstream, db, dataDir, config } = fixture(vi.fn(), { connector, local: false, anonymousCheckout: checkout });
+  const project = cp.store.mustProject('prj_demo');
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git(project.repo_path, 'remote', 'add', 'origin', 'https://github.com/acme/widget.git');
+  const original = git(project.repo_path, 'show-ref');
+  git(upstream, '-c', 'user.email=test@example.invalid', '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false',
+    'commit', '--allow-empty', '-qm', 'missing');
+  const sha = git(upstream, 'rev-parse', 'main');
+  const live = { repository: 'acme/widget', providerId: 51, branch: 'main', sha };
+  const inspect = vi.spyOn(connector, 'publicInfo').mockResolvedValue(live);
+  const connections = new RepositoryConnections(db, dataDir, config);
+  const found = await connections.analysisHead(project, { deferPublicCheckout: true });
+  expect(found.sha).toBe(sha);
+  await expect(found.prepare!(AbortSignal.abort())).rejects.toThrow();
+  expect(checkout).not.toHaveBeenCalled();
+  const signal = new AbortController().signal;
+  inspect.mockResolvedValueOnce({ ...live, sha: '0'.repeat(40) });
+  await expect(found.prepare!(signal)).rejects.toThrow(/变化/);
+  await found.prepare!(signal);
+  expect(git(found.repoPath, 'rev-parse', 'refs/starmate/analysis/' + sha)).toBe(sha);
+  expect(git(project.repo_path, 'show-ref')).toBe(original);
+});
+
 it('pins a missing public head for the analysis and rejects stale, private or unrelated lookups', async () => {
   const connector = new GithubConnector('another/installation', 'https://connector.invalid', 'fixture-only');
   const inspect = vi.spyOn(connector, 'publicInfo');

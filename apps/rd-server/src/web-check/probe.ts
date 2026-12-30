@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
 import { rmSync } from 'node:fs';
 import { z } from 'zod';
-import { WebControl, WebPass, type WebMap, type WebRoute, type WebWalk } from '@starmeta-ai/contracts/rd';
+import { WebControl, WebScene, WebPass, type WebMap, type WebRoute, type WebWalk } from '@starmeta-ai/contracts/rd';
 import type { PodSandboxProvider } from '../providers/pod-sandbox';
 import { exportBundle } from '../runners/bundle';
 import { now, requireWeb, WebBlocked, type WebSource } from './source';
 
 type Input = {
   id: string; employeeId: string; sha: string; phase: WebPass['phase']; signal: AbortSignal; repo: WebSource;
-  preview: WebMap['preview']; entryPath: string; controls: WebControl[]; paths: (WebRoute & { variant: boolean })[];
+  preview: WebMap['preview']; site?: WebMap['site']; entryPath: string; controls: WebControl[]; paths: (WebRoute & { variant: boolean })[];
   persist: (sandboxId?: string) => void; save: (bytes: Buffer) => string;
 };
 const empty = () => {};
@@ -17,6 +17,7 @@ const errorMessages: Record<string, string> = {
   identity: '缺少有效测试身份，未尝试登录或修复',
   preview: '隔离预览未就绪，请核对离线依赖与项目启动入口',
   write: '首次加载触发了写请求，已拦截并停止',
+  startup: '预览的页面或接口仍不可用。已保留现场，未把错误页当成产品入口，请稍后重试',
 };
 
 // Verify the wire result against the approved program before using any verdict.
@@ -40,7 +41,7 @@ export async function probe(provider: PodSandboxProvider, input: Input) {
   const startedAt = now();
   const used = new Set(paths.flatMap(path => [...path.actions, ...path.expect].map(a => a[0])));
   const groups = new Set(input.controls.filter(c => c.group && used.has(c.key)).map(c => c.group));
-  const script = JSON.stringify({ paths, preview: input.preview, entry: input.entryPath,
+  const script = JSON.stringify({ paths: paths.map(({ id, actions, expect, variant }) => ({ id, actions, expect, variant })), preview: input.preview, entry: input.entryPath,
     controls: input.controls.filter(c => used.has(c.key) || groups.has(c.group)) });
   const encoded = deflateRawSync(scriptBuffer(script)).toString('base64url');
   requireWeb(encoded.length <= 6600, '路径过多，请缩小本次走查范围');
@@ -59,7 +60,7 @@ export async function probe(provider: PodSandboxProvider, input: Input) {
     let exited = false;
     preview = provider.exec(id, {
       cwd: '.', readOnly: false, timeoutMs: 360000, signal: AbortSignal.any([signal, stopping.signal]),
-      argv: ['/usr/local/bin/node', '/opt/starmate/preview.mjs', input.preview],
+      argv: ['/usr/local/bin/node', '/opt/starmate/preview.mjs', input.preview, ...(input.site ? [input.site.entry] : [])],
     }, empty).then(empty, empty).finally(() => { exited = true; });
     let stdout = '';
     const browser = await provider.exec(id, {
@@ -71,7 +72,7 @@ export async function probe(provider: PodSandboxProvider, input: Input) {
     requireWeb(!exited && !browser.simulated && browser.status === 'exited' && browser.exitCode === 0 &&
       stdout.length <= 32_000_000, '预览进程退出、沙箱超时或浏览器未正常结束');
     const output = JSON.parse(stdout);
-    if (output.error) throw new WebBlocked(errorMessages[output.error] ?? '隔离浏览器未完成操作，未判定产品缺陷');
+    if (output.error && !(phase === 'discover' && output.error === 'startup' && output.entry)) throw new WebBlocked(errorMessages[output.error] ?? '隔离浏览器未完成操作，未判定产品缺陷');
     const save = (image: string) => {
       const bytes = Buffer.from(image, 'base64');
       requireWeb(bytes.length > 512 && bytes.length <= 460800 && bytes[0] === 255 && bytes[1] === 216 &&
@@ -79,10 +80,24 @@ export async function probe(provider: PodSandboxProvider, input: Input) {
       return input.save(bytes);
     };
     for (const walk of output.walks) for (const frame of walk.frames) frame.image = save(frame.image);
+    const controls = z.array(WebControl).max(160).parse(output.controls);
+    const scenes = z.array(WebScene).max(10).parse((output.scenes ?? []).map((s: WebScene) =>
+      ({ ...s, frame: { ...s.frame, image: save(s.frame.image) },
+        next: s.next?.map(n => ({ ...n, frame: { ...n.frame, image: save(n.frame.image) } })) })));
+    const observed = new Set(scenes.map(s => s.via));
+    const roots = new Set(controls.filter(c => !c.blocked && !c.readOnly && !c.after &&
+      ['button', 'tab', 'link'].includes(c.role)).map(c => c.key));
+    const aliases = scenes.flatMap(s => s.aliases ?? []);
+    requireWeb((!scenes.length || phase === 'discover') && observed.size === scenes.length &&
+      new Set(controls.map(c => c.key)).size === controls.length &&
+      aliases.every(key => roots.has(key) && !observed.has(key)) && new Set(aliases).size === aliases.length &&
+      scenes.every(s => roots.has(s.via) && (s.next ?? []).every(n => controls.some(c =>
+        c.key === n.key && !c.blocked && !c.readOnly && c.after === s.via && ['tab', 'combobox'].includes(c.role)))) &&
+      controls.every(c => !c.after || observed.has(c.after)), '观察到的页面与导航入口不一致');
     const pass = WebPass.parse({ phase, id: randomUUID(), startedAt, endedAt: now(), sandbox: sandbox.remoteRef,
-      sha, snapshot: bundle.digest, entry: save(output.entry.image), walks: output.walks, browser: output.browser });
+      sha, startupRetries: output.startupRetries, snapshot: bundle.digest, entry: save(output.entry.image), walks: output.walks, browser: output.browser });
     attest(paths, pass.walks);
-    return { pass, controls: z.array(WebControl).max(160).parse(output.controls), labels: z.string().max(1200).parse(output.labels) };
+    return { pass, blocked: output.error ? errorMessages.startup : undefined, controls, scenes, labels: z.string().max(1200).parse(output.labels) };
   } finally {
     stopping.abort();
     rmSync(bundle.path, { force: true });

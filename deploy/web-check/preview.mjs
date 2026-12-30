@@ -2,7 +2,7 @@
 // The verifier has its own read-only image, temporary directory and process namespace.
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
-import { extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 
@@ -31,16 +31,21 @@ function offlineModules() {
 }
 
 if (mode === 'static') {
+  const index = process.argv[3] ?? 'index.html';
+  if (index.length > 120 || index.includes('..') || !/^(?:[\w-][\w.-]*\/){0,6}index\.html$/.test(index))
+    throw Error('Invalid static entry');
+  const base = dirname(resolve(root, index));
+  if (realpathSync(base) !== base || !regular(join(base, 'index.html'))) throw Error('Invalid static directory');
   const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript',
     '.mjs': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
     '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon' };
   createServer((req, res) => {
     try {
       const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
-      const file = join(root, path, path.endsWith('/') ? 'index.html' : '');
+      const file = join(base, path, path.endsWith('/') ? 'index.html' : '');
       const type = mime[extname(file)];
       if (req.method !== 'GET' || !type || path.split('/').some(p => p.startsWith('.')) ||
-          !file.startsWith(root + sep) || realpathSync(file) !== file || !regular(file)) throw Error();
+          !file.startsWith(base + sep) || realpathSync(file) !== file || !regular(file)) throw Error();
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
       createReadStream(file).on('error', () => res.destroy()).pipe(res);
     } catch { res.writeHead(404).end(); }

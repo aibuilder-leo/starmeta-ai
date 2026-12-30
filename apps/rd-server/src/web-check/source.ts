@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { GitCommitSha, type WebMap } from '@starmeta-ai/contracts/rd';
+import { GitCommitSha, WebIndex, type WebMap, type WebHint, type WebSite } from '@starmeta-ai/contracts/rd';
 import { gitEnv, gitOk } from '../git';
 import { assertProtectedRepositoryPath } from '../runtime-files';
 
@@ -62,30 +62,62 @@ export class WebSource {
     return readable(text) && !text.includes('\ufffd') ? text : '';
   }
 
+  // A nested HTML shell that points at missing build outputs is not an offline site.
+  // Select only tracked, readable directories. The static server enforces the same root.
+  private nestedSite(): WebSite {
+    const unbuilt: string[] = [];
+    let entry: string | undefined;
+    const indexes = this.files.filter(f => f.endsWith('/index.html') && !special.test(f) && WebIndex.safeParse(f).success)
+      .sort((a, b) => a.split('/').length - b.split('/').length).slice(0, 24);
+    for (const file of indexes) {
+      const html = this.read(this.base, file, 256_000);
+      if (!html || !/<(?:html|body|main|button|a|input|script)\b/i.test(html)) continue;
+      const base = file.slice(0, -'index.html'.length);
+      const scripts = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)];
+      if (scripts.some(([, src]) => {
+        const path = src!.split(/[?#]/)[0]!.replace(/^\.?\//, '');
+        return !/^[\w-][\w./-]*\.m?js$/i.test(path) || !this.files.includes(base + path);
+      })) unbuilt.push(file);
+      else entry ??= file;
+    }
+    requireWeb(entry, unbuilt.length ? '发现子目录网页，但引用的脚本需要先构建或无法离线读取。未启动客户端' :
+      '未找到可离线打开的网页或 dev 命令。原生客户端需要单独的桌面验收环境');
+    const template = /\{\{\s*[\w.-]+\s*\}\}|<%[=-]\s*[\w.-]+/.test(this.read(this.base, entry, 256_000));
+    return { entry, unbuilt: unbuilt.slice(0, 8), ...(template ? { template: true as const } : {}) };
+  }
+
   discover() {
     const has = (file: string) => this.files.includes(file);
     const dev = has('package.json') && JSON.parse(this.read(this.base, 'package.json') || '{}').scripts?.dev;
-    const preview: WebMap['preview'] = has('index.html') && (!dev || !has('pnpm-lock.yaml')) ? 'static' : 'dev';
-    requireWeb(preview === 'static' || typeof dev === 'string', '没有标准静态首页或可用的离线 dev 预览');
-    const sources = [preview === 'static' ? 'index.html' : 'package.json'];
+    const preview: WebMap['preview'] = typeof dev === 'string' && dev.trim() && (!has('index.html') || has('pnpm-lock.yaml')) ? 'dev' : 'static';
+    const site = preview === 'static' && !has('index.html') ? this.nestedSite() : undefined;
+    const sources = [site?.entry ?? (preview === 'static' ? 'index.html' : 'package.json')];
     const entries = new Map<string, number>();
-    const titles: string[] = [];
-    const tests = this.files.filter(f => /(?:^|\/)(?:e2e|playwright)\/.*\.[jt]sx?$/.test(f)).slice(0, 36);
+    const hints: WebHint[] = [];
+    const entryFiles = new Map<string, string[]>();
+    const tests = site ? [] : this.files.filter(f => /(?:^|\/)(?:e2e|playwright)\/.*\.[jt]sx?$/.test(f)).slice(0, 36);
     for (const file of tests) {
       if (file.length > 120) continue;
       const source = this.read(this.base, file);
       if (!source) continue;
       const routes = source.match(/\/#\/[a-z0-9_/?=&.-]{0,96}(?=['"\x60])/gi) ?? [];
+      entryFiles.set(file, routes);
       for (const route of routes) {
         if (/^\/#\/[\w-]+(?:\?[\w-]+=[\w-]{1,12})?$/.test(route) && !/token|auth|delete|logout|session|invite/i.test(route))
           entries.set(route, (entries.get(route) ?? 0) + 1);
       }
-      const names = Array.from(source.matchAll(/\b(?:test|it)\(['"]([^'"\n]{4,110})['"]/g), m => m[1]!).slice(0, 4);
+      const names = [...source.matchAll(/\b(?:test|it)\(\s*['"]([^'"\n]{4,110})['"]/g)].slice(0, 4);
       if (names.length || routes.length) sources.push(file);
-      titles.push(...names);
+      for (const match of names) {
+        const title = match[1]!.trim();
+        if (!title || /password|api.?key|token|secret|bearer|密钥|验证码|[\w.-]+@[\w.-]+\.\w+/i.test(title)) continue;
+        hints.push({ file, title, line: source.slice(0, match.index).split('\n').length });
+      }
     }
     const entryPath = [...entries].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '/';
-    return { entryPath, preview, sources, titles: titles.join('\n').slice(0, 2800) };
+    const score = new Map([...entryFiles].map(([file, paths]) => [file, paths.filter(path => path === entryPath).length]));
+    const ranked = hints.sort((a, b) => (score.get(b.file) ?? 0) - (score.get(a.file) ?? 0)).slice(0, 32);
+    return { entryPath, preview, site, sources, hints: ranked, titles: ranked.map(h => h.title).join('\n').slice(0, 2800) };
   }
 
   // Rank changed components first. Never expose old blobs, a solution diff, or testing code.
