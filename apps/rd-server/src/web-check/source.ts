@@ -152,8 +152,9 @@ export class WebSource {
 
   // Rank changed components first. Never expose old blobs, a solution diff, or testing code.
   shortlist(sha: string, reference: string, keywords: string[]) {
-    const changed = new Set(reference === sha ? [] :
-      this.git(['diff', '--name-only', '-z', reference, sha]).split('\0'));
+    // Compare the map with the failing checkout, never with our own work in progress.
+    const changed = new Set(reference === this.base ? [] :
+      this.git(['diff', '--name-only', '--no-renames', '-z', reference, this.base]).split('\0'));
     const matches = new Set<string>();
     const words = [...new Set(keywords.filter(s => s.length >= 2 && s.length <= 32 && !s.includes('\n')))].slice(0, 10);
     if (words.length) {
@@ -162,7 +163,8 @@ export class WebSource {
       if (!result.status) for (const path of result.stdout.split('\0')) matches.add(path.slice(sha.length + 1));
     }
     const score = (f: string) => Number(changed.has(f)) * 20 + Number(matches.has(f)) * 10 + Number(!f.endsWith('.css'));
-    return [...this.writable].sort((a, b) => score(b) - score(a)).slice(0, 80);
+    const files = [...this.writable].sort((a, b) => score(b) - score(a)).slice(0, 80);
+    return { files, changed: files.filter(file => changed.has(file)) };
   }
 
   apply(sha: string, changes: Change[], allowed: string[]) {

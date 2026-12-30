@@ -4,6 +4,18 @@ import { ProductOutline, WebRun, ancillaryIndex, WebScene, WebSite, WebControl, 
 const hash = 'sha256:' + '1'.repeat(64);
 const run = { action: 'run', employeeId: 'member', requestId: crypto.randomUUID(), confirmed: true, sha: 'a'.repeat(40), revision: hash, scope: ['w1'], repair: false };
 describe('Web 项目走查', () => {
+  it('preserves the actual parent when retrying from the same source', () => {
+    const candidate = { sha: 'b'.repeat(40), from: run.sha, at: new Date().toISOString(), patch: hash,
+      status: 'rejected', attempt: 1, files: ['index.html'] };
+    const retry = { ...candidate, sha: 'c'.repeat(40), patch: 'sha256:' + '2'.repeat(64),
+      files: ['format.js'], attempt: 2, status: 'accepted' };
+    const parsed = WebRun.parse({ id: crypto.randomUUID(), requestId: run.requestId, projectId: 'x', actor: 'user',
+      employeeId: run.employeeId, employeeRevision: 'v1', sha: run.sha, mapRevision: hash, startedAt: candidate.at,
+      environment: hash, scope: run.scope, repair: true, passes: [], candidates: [candidate, retry], calls: [],
+      message: '', status: 'review' });
+    expect(parsed.candidates).toEqual([candidate, retry]);
+  });
+
   it('keeps service and desktop source paths separate from executable maps and runtime verdicts', () => {
     const at = new Date().toISOString();
     const step = { file: 'api/sessions.py', line: 11, title: 'POST /sessions' };

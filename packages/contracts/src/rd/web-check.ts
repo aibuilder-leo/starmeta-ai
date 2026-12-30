@@ -85,6 +85,8 @@ export const WebPass = z.strictObject({
   entry: ContentHash, walks: z.array(WebWalk).max(20),
 });
 export type WebPass = z.infer<typeof WebPass>;
+// from is the Git parent used for this attempt. A rejected, ineffective edit may be skipped.
+// patch is always the cumulative diff against WebRun.sha, including on a retry.
 export const WebCandidate = z.strictObject({
   sha: GitCommitSha, from: GitCommitSha, files: z.array(z.string().min(1).max(280)).min(1).max(6),
   patch: ContentHash, at: stamp, attempt: z.int().min(1).max(3), status: z.enum(['checking', 'accepted', 'rejected', 'blocked']),
