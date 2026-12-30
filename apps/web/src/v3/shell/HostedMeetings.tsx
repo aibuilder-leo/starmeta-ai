@@ -1,6 +1,6 @@
 import {useState,useEffect,useRef} from 'react';
 import {WpsHostedResult,type WpsHostedRequest} from '@starmeta-ai/contracts/rd/browser';
-import {rd} from '../http';
+import {rd, RdApiError} from '../http';
 import {wpsMeetingResult} from '../meetings';
 import {meetingLink} from './route';
 import {WorkspaceIcon} from './WorkspaceIcon';
@@ -31,7 +31,10 @@ export function HostedMeetings({projectId}:{projectId:string}){
       if(response.noteId)location.hash=meetingLink(projectId,response.noteId);
       else if(response.message)setError(response.message);
       else {setPage(response);setPages(next);}
-    }catch(e){if(!signal?.aborted)setError(e instanceof Error?e.message:'查询失败，请重试。');}
+    } catch (e) {
+      if (!signal?.aborted) setError(e instanceof RdApiError && e.status < 500 ? e.message :
+        ticket ? '还没收到整理结果。请先查看我的纪要，再决定是否重新整理。' : '没能读取会议列表，请重新查询。');
+    }
     finally{setBusy('');}
   }
   return <section className="notes-inbox" aria-label="我主持的 WPS 会议">

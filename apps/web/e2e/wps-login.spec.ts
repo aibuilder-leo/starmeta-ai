@@ -164,7 +164,7 @@ test('WPS login preserves only the local project meeting entry', async ({ page, 
 });
 
 async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', pending: number,
-  options: { personal?: boolean; launch?: string; fromOverview?: boolean; preview?: boolean } = {}) {
+  options: { hosted?: boolean; personal?: boolean; launch?: string; fromOverview?: boolean; preview?: boolean } = {}) {
   const { scripts } = await fixture(page, baseURL);
   const entries: Request[] = [];
   const grants: Request[] = [];
@@ -183,9 +183,12 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
     } });
     if (path === '/api/collaboration') return route.fulfill({ json: { groups: true, meetings: true } });
     if (path === '/api/chats') return route.fulfill({ json: { chats: [] } });
-    if (path === '/api/meetings') return route.fulfill({ json: { canEdit: true, notes: saved ? [
+    if (path === '/api/meetings') return route.fulfill({ json: { canEdit: true,
+      ...(options.hosted ? { viewerId: 'presenter', members: [{userId:'presenter',displayName:'测试主持人'}] } : {}),
+      notes: saved ? [
       { id: 'saved', projectId: 'p1', title: '本周交付会议', createdAt: '2026-12-10T08:00:00.000Z' },
     ] : [] } });
+    if (options.hosted && path === '/api/wps/connection') return route.fulfill({json: {status:'connected'}});
     if (path === '/api/wps/meeting-entry') {
       entries.push(request);
       return route.fulfill({ json: { launch: options.launch ?? null, personal:options.personal } });
@@ -222,6 +225,34 @@ async function meetings(page: Page, baseURL: string, provider: 'wps' | 'oidc', p
   await expect(page.getByRole('textbox',{name:'会议原文'})).toBeHidden();
   return { scripts, grants, posts, entries };
 }
+
+test('hosted meeting confirmation polls without replaying a ticket and keeps invalid responses private', async ({page, baseURL}) => {
+  await meetings(page, baseURL!, 'oidc', 1, { hosted: true });
+  const ticket = 'sha256:' + 'a'.repeat(64);
+  let confirmations = 0;
+  await page.route('**/rd-api/api/wps/hosted', route => {
+    const request = route.request();
+    if (!request.postDataJSON().ticket) return route.fulfill({ json: {
+      meetings: [{ title: '本周评审', ticket, endedAt: 1797000000, ready: true }],
+    } });
+    confirmations++;
+    expect(request.postDataJSON().ticket).toBe(ticket);
+    expect(request.headers().prefer).toBe('respond-async');
+    return route.fulfill({ status: 202, json: { state: 'pending', requestId: 'host-job' } });
+  });
+  await page.route('**/rd-api/api/wps/meeting-status?*', route => {
+    const request = route.request();
+    expect(request.method()).toBe('GET');
+    expect(new URL(request.url()).search).toBe('?projectId=p1&requestId=host-job');
+    return route.fulfill({ json: { privateDiagnostic: '内部字段' } });
+  });
+  const panel = page.getByRole('region', {name:'我主持的 WPS 会议'});
+  await panel.getByRole('button', {name:'查询会议'}).click();
+  await panel.getByRole('button', {name:'确认整理'}).click();
+  await expect(panel.getByRole('alert')).toContainText('请先查看我的纪要');
+  await expect(panel).not.toContainText('privateDiagnostic');
+  expect(confirmations).toBe(1);
+});
 
 test('ordinary OIDC skips the meeting grant lookup', async ({ page, baseURL }) => {
   const ordinary = await meetings(page, baseURL!, 'oidc', 1);

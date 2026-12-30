@@ -99,14 +99,14 @@ function Patch({ project, address }: { project: string; address: string }) {
       window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     } catch { fail(true); }
   };
-  return <><button onClick={() => void download()}>下载补丁</button>{error && <span role="alert">读取失败</span>}</>;
+  return <><button onClick={() => void download()}>下载补丁</button>{error && <span role="alert">没能下载补丁，请重试。</span>}</>;
 }
 
 export function Receipts({ run, onWalk }: { run: WebRun; onWalk: (walk: WebWalk) => void }) {
   return <section className="wc-panel wc-receipts">
     <div className="wc-flex"><h3>执行记录</h3><span>{at(run.startedAt)}</span></div>
     {run.candidates.map(c => <div className="wc-row" key={c.sha}>
-      <strong>候选 {c.attempt} · {decisions[c.status]}</strong>
+      <strong>第 {c.attempt} 版修改 · {decisions[c.status]}</strong>
       <code title={c.sha}>{short(c.sha)}</code><span>{c.files.join('、')}</span><Patch project={run.projectId} address={c.patch}/>
     </div>)}
     {run.passes.map(p => <div key={p.id} className="wc-row">
