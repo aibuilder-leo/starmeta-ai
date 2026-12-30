@@ -218,6 +218,46 @@ describe('Web 项目走查边界', () => {
     expect(allowedPath({ ...select, actions: [...select.actions].reverse() }, links)).toBe(false);
   });
 
+  it('accepts a visible count change only with a reachable filter and the same total', () => {
+    const filters: WebControl[] = [
+      { key: 'c1', role: 'button', name: '规格', disclosure: true, blocked: false },
+      { key: 'c2', role: 'checkbox', name: '小号', after: 'c1', blocked: false },
+    ];
+    const filtered: WebRoute = { ...route, actions: [['c1', 'click', ''], ['c2', 'click', '']],
+      expect: [['c2', 'checked', 'true'], ['page', 'results', '减少且非空']] };
+    expect(allowedPath(filtered, filters)).toBe(true);
+    expect(allowedPath({ ...filtered, expect: [...filtered.expect, ['page', 'results', '无匹配项']] }, filters)).toBe(false);
+    expect(allowedPath({ ...filtered, actions: [filtered.actions[0]!] }, filters)).toBe(false);
+    expect(allowedPath({ ...filtered, actions: [filtered.actions[1]!] }, filters)).toBe(false);
+    expect(allowedPath({ ...filtered, expect: [['page', 'results', '减少且非空']] }, filters)).toBe(false);
+    const program = { ...path, expect: [...path.expect, filtered.expect[1]!] };
+    const good = walk(true);
+    const comparison = { check: '结果数', expected: '减少且非空', actual: '12/12 → 4/12', ok: true };
+    good.frames.at(-1)!.observations.push(comparison);
+    attest([program], [good]);
+    for (const actual of ['12/12 → 12/12', '12/12 → 0/12', '12/12 → 2/9', '13/12 → 1/12', '减少且非空']) {
+      comparison.actual = actual;
+      expect(() => attest([program], [good])).toThrow();
+    }
+    comparison.actual = '12/12 → 0/12';
+    comparison.expected = '无匹配项';
+    attest([{ ...path, expect: [...path.expect, ['page', 'results', '无匹配项']] }], [good]);
+    const restored: WebRoute = { ...filtered, actions: [...filtered.actions, ['c2', 'click', '']],
+      expect: [['c2', 'checked', 'false'], ['page', 'results', '恢复初始数量']] };
+    expect(allowedPath(restored, filters)).toBe(true);
+    expect(allowedPath({ ...restored, actions: filtered.actions }, filters)).toBe(false);
+    expect(allowedPath(restored, [filters[0]!, { ...filters[1]!, role: 'radio' }])).toBe(false);
+    comparison.expected = '恢复初始数量';
+    const replay = () => attest([{ ...path, expect: [...path.expect, restored.expect[1]!] }], [good]);
+    for (const actual of ['12/12 → 12/12', '12/12 → 12/12 → 12/12', '12/12 → 3/11 → 12/12', '12/12 → 3/12 → 11/12']) {
+      comparison.actual = actual;
+      expect(replay).toThrow();
+    }
+    comparison.actual = '12/12 → 3/12 → 12/12';
+    replay();
+    expect(variation(program, 'other', controls)).toBeUndefined();
+  });
+
   it('requires exact plan coverage, separate sessions and independent assertion truth', () => {
     const good = walk(true);
     attest([path], [good]);

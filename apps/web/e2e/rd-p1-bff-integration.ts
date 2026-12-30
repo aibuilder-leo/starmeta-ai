@@ -598,9 +598,22 @@ try {
   expect(failedRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
 
+  // A fresh browser must return to this project after the company login callback.
+  nextSubject = 'owner';
+  const check = await browser.newPage();
+  const checkLink = entry + '/' + shellLink('/check/' + project);
+  await check.goto(checkLink + '?shell=3');
+  const signIn = check.getByRole('link', { name: '使用公司账号登录' });
+  await expect(signIn).toBeVisible();
+  expect(new URL(await signIn.getAttribute('href') ?? '', entry).searchParams.get('returnTo')).toBe(checkLink.slice(origin.length));
+  await signIn.click();
+  await expect(check.getByRole('main', { name: 'SkyCoder 自我走查' })).toBeVisible();
+  await expect(check).toHaveURL(checkLink);
+  await check.close();
+
   // Exercise every link produced by the two menus, including tabs hidden from this test user.
   for (const link of [
-    shellLink('/explore'),
+    shellLink('/explore'), shellLink('/check'), shellLink('/check/' + project),
     ...Object.keys(projectTabs).map(tab => adminLink('project', tab, project)),
     ...Object.keys(settingsTabs).map(tab => adminLink('settings', tab)),
   ]) {

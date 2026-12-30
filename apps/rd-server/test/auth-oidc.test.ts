@@ -127,6 +127,11 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
         '/starmeta/../#/v3', '/starmeta/#/v3/w/%2e%2e', '/starmeta/#/v3/chat/a%5cb']) {
         await expect(auth.login({ returnTo })).rejects.toMatchObject({ code: 'validation' });
       }
+      const entry = '/starmeta/#/v3/check/prj_demo';
+      const deepLink = await auth.login({ returnTo: entry });
+      const check = await auth.callback({ url: issuer.callback(deepLink.location, {}, false, callback.href),
+        transactionToken: cookieName(deepLink, auth.cookies.login) });
+      expect(check.location).toBe(entry);
       const returnTo = '/starmeta/#/v3/assistant/new?project=p1&task=w2';
       const login = await auth.login({ returnTo });
       expect(login.cookies[0]).toContain('; Path=/starmeta; ');
@@ -374,6 +379,7 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
   it('preserves registered three-pane routes with their original query', () => {
     for (const route of [
       'brief', 'brief/tsk_7?shell=3', 'g/tsk_7', 'groups/group-1', 'chat', 'chat/c_2', 'meetings/p-2',
+      'check', 'check?shell=3', 'check/prj_demo', 'check/prj_5-abc?shell=3',
       'explore', 'explore?shell=3', 'explore/p-1', 'admin/project/p-1/intake?shell=3', 'p/p-1/intake',
       'admin/settings/integrations', 'admin/settings/kstaff', 'settings/kstaff', 'settings/runtime',
       'dm/emp_3', 'admin/project/p-1', 'admin/project/p-1/releases', 'p/p-1/links',
@@ -383,6 +389,7 @@ describe('A1 OIDC BFF core with SQLite and a signed loopback issuer', () => {
       expect(loginReturnTo(target), route).toBe(target);
     }
     for (const route of [
+      'check/', 'check/%2e%2e', 'check/p%2f1', 'check/p1/other', 'check//p1',
       'brief/tsk_1/extra', 'chat//c', 'groups/', 'dm/%2f', 'g/.', 'meetings/%2e%2e',
       'admin/project//overview', 'admin/project/%2e%2e/members', 'admin/project/p1/admin',
       'p/p1//run', 'admin/settings/run', 'admin/settings/account/edit', 'admin/unlisted',

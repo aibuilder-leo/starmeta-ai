@@ -21,7 +21,7 @@ export const stepLabels = (route: WebRoute, map: WebMap) => route.actions.map(([
     map.controls.find(c => c.key === key)?.name + (value ? ' → ' + value : '')));
 export const rules = (route: WebRoute, map: WebMap) => route.expect.map(([key, op, value]) =>
   (key === 'page' ? '页面' : map.controls.find(c => c.key === key)?.name) + ' · ' +
-  ({ section: '定位并看到标题', text: '包含', absent: '不含', content: '结果', value: '值', checked: '勾选', selected: '选项', pressed: '选中', visible: '可见' }[op]) +
+  ({ section: '定位并看到标题', text: '包含', absent: '不含', content: '结果', results: '结果数', value: '值', checked: '勾选', selected: '选项', pressed: '选中', visible: '可见' }[op]) +
   ' ' + (value === 'true' ? '是' : value === 'false' ? '否' : value || '空'));
 
 export function Shot({ project, address, label }: { project: string; address: string; label: string }) {

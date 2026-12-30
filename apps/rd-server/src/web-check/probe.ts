@@ -21,6 +21,22 @@ const errorMessages: Record<string, string> = {
 };
 
 // Verify the wire result against the approved program before using any verdict.
+function attestResults(actual: string, expected: string, ok: boolean) {
+  const steps = actual.split(' → ');
+  const restore = expected === '恢复初始数量';
+  if (steps.length !== (restore ? 3 : 2) || steps.some(s => !/^\d{1,9}\/\d{1,9}$/.test(s))) return false;
+  const counts = steps.map(step => {
+    const [shown, total] = step.split('/');
+    return { shown: Number(shown), total: Number(total) };
+  });
+  const { shown: before, total } = counts[0]!;
+  const filtered = counts[1]!.shown;
+  if (!before || counts.some(c => c.total !== total || c.shown > total)) return false;
+  if (expected === '无匹配项') return ok === (filtered === 0);
+  const narrowed = filtered > 0 && filtered < before;
+  return restore ? ok === (narrowed && counts[2]!.shown === before) : expected === '减少且非空' && ok === narrowed;
+}
+
 export function attest(paths: Input['paths'], walks: WebWalk[]) {
   requireWeb(paths.length === walks.length && new Set(walks.map(w => w.id)).size === walks.length,
     '返回的浏览器窗口数量或身份不符');
@@ -31,6 +47,7 @@ export function attest(paths: Input['paths'], walks: WebWalk[]) {
       (w.outcome === 'blocked' || w.frames.length === path.actions.length + 1 &&
         observations.length === path.expect.length && observations.every((o, j) => {
           const [, test, value] = path.expect[j]!;
+          if (test === 'results') return o.check === '结果数' && o.expected === value && attestResults(o.actual, value, o.ok);
           return o.expected === value && (test === 'absent' ? o.ok === (o.actual === '未出现') : o.ok === (o.actual === value));
         })), '回放范围、步骤或实测值与确认的条件不符');
   });

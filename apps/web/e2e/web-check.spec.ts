@@ -204,6 +204,62 @@ test('列表式页签以原标识和可见名称绑定，拒绝热替换、表�
   } finally { server.closeAllConnections(); server.close(); }
 });
 
+test('相同箭头按相邻可见分组区分，重名、表单与受限入口不会被探索', async ({ browser }) => {
+  const { createServer } = await import('node:http');
+  const { openPreview, inventory, explore } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  const group = (name: string, option: string) => `<section><div>
+    <button onclick="this.parentElement.nextElementSibling.hidden=false">▶</button><span>${name}</span></div>
+    <div hidden><label><input type="checkbox">${option}</label></div></section>`;
+  let page = group('语言', '中文') + group('地区', '本地') + group('删除', '确认') +
+    group('大小', '大') + group('大小', '小') + '<form>' + group('隐藏', '测试') + '</form>';
+  const server = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end(page);
+  });
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw Error('missing port');
+    const base = 'http://127.0.0.1:' + addr.port;
+    const opened = await openPreview(browser, '/', false, base);
+    const all: WebControl[] = await inventory(opened.page).finally(() => opened.context.close());
+    const safe = all.filter(c => !c.blocked && c.disclosure);
+    expect(safe.map(c => c.name)).toEqual(['语言', '地区']);
+    expect(await explore(browser, '/', false, all, [...safe], base)).toHaveLength(2);
+    expect(all.filter(c => c.after).map(c => [c.name, c.after])).toEqual([['中文', safe[0]!.key], ['本地', safe[1]!.key]]);
+    page = group('语言', '中文').replace('<div hidden>', '<div>') +
+      group('地区', '本地').replace('<button ', '<button data-action="remove" ');
+    expect(await explore(browser, '/', false, all, [...safe], base)).toEqual([]);
+  } finally { server.close(); }
+});
+
+test('筛选结果使用页面可见数量变化，不能用输入回显、过期计数或隐藏元素代替', async ({ page }) => {
+  const { resultCounter, compareResults } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  await page.setContent('<input type="search"><p hidden>Showing 9 of 9 records</p><p id="count">Showing 8 of 8 records</p>');
+  const before = await resultCounter(page);
+  await page.getByRole('searchbox').fill('example');
+  expect(await compareResults(page, before, '减少且非空')).toMatchObject({ actual: '8/8 → 8/8', ok: false });
+  const set = (value: string) => page.locator('#count').evaluate((el, v) => { el.textContent = v; }, value);
+  await set('Showing 3 of 8 records');
+  expect(await compareResults(page, before, '减少且非空')).toMatchObject({ actual: '8/8 → 3/8', ok: true });
+  await set('Showing 3 of 5 records');
+  expect(await compareResults(page, before, '减少且非空')).toMatchObject({ ok: false, actual: '未找到' });
+  await set('No records match your filters.');
+  expect(await compareResults(page, before, '无匹配项')).toMatchObject({ actual: '8/8 → 0/8', ok: true });
+  await set('');
+  expect(await compareResults(page, before, '无匹配项')).toMatchObject({ actual: '未找到', ok: false });
+  await set('Showing 8 of 8 records');
+  expect(await compareResults(page, before, '恢复初始数量', 3)).toMatchObject({ ok: true, actual: '8/8 → 3/8 → 8/8' });
+  expect(await compareResults(page, before, '恢复初始数量', 8)).toMatchObject({ ok: false });
+  expect(await compareResults(page, before, '恢复初始数量')).toMatchObject({ ok: false });
+  await page.locator('#count').evaluate(el => el.outerHTML = '<span>Showing 2 of 8 records</span>');
+  expect(await compareResults(page, before, '减少且非空')).toMatchObject({ ok: false, actual: '未找到' });
+  await page.setContent('<p>Showing 5 of 5 records</p><p>Showing 7 of 7 records</p>');
+  expect(await resultCounter(page)).toBeUndefined();
+  await page.setContent('<p style="opacity:0">Showing 3 of 9 records</p><p>1/10</p>');
+  expect(await resultCounter(page)).toBeUndefined();
+});
+
 test('探索相同目的地只保留一份页面，深入筛选并拦下写入', async ({ browser }) => {
   const { createServer } = await import('node:http');
   const { openPreview, inventory, explore } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
@@ -279,6 +335,46 @@ test('受阻的浏览器观察和已实拍的候选都能逐步回放，不能�
   await details.getByRole('button', { name: '走查这条路径' }).click();
   await expect(page.getByRole('dialog').getByText('查看本周计划')).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('checkbox').first()).not.toBeChecked();
+});
+
+test('同版多批走查可追溯到原记录，重复执行取最新结论，不拼接其他地图与候选', async ({ page }) => {
+  const sha = 'a'.repeat(40), revision = 'r1', environment = 'qa', worker = 'web';
+  const stamp = new Date().toISOString();
+  const image = 'sha256:' + '1'.repeat(64);
+  const map = { revision, sha, projectId: 'board', environment, at: stamp, entry: image, discovery: { summary: '路径' }, sources: ['index.html'],
+    controls: [{ key: 'c1', name: '日历', role: 'link', blocked: false }],
+    routes: ['w2', 'w1', 'w3'].map(id => ({ id, title: '日历' + id, area: '日历', actions: [['c1', 'click', '']], expect: [['page', 'text', id]] })) };
+  const batch = (id: string, key: string) => ({ id, startedAt: stamp, sha, projectId: 'board', environment, worker, scope: [key],
+    calls: [], candidates: [], status: 'passed', message: '记录 ' + id, mapRevision: revision, passes: [{ id, sha, phase: 'walk', startedAt: stamp, endedAt: stamp,
+      walks: [{ id, route: key, variant: false, denied: 0, outcome: 'pass', frames: [{ at: stamp, image, action: '打开', observations: [] },
+        { at: stamp, image, action: '点击 · 日历', observations: [{ check: '页面包含', expected: key, actual: key, ok: true }] }] }] }] });
+  const current = batch('now', 'w2'), previous = batch('prev', 'w1');
+  let retry = false;
+  await page.route('**/rd-api/api/**', r => {
+    const { pathname, searchParams } = new URL(r.request().url());
+    if (pathname.endsWith('/overview')) return r.fulfill({ json: { projects: [{ id: 'board', name: '计划台' }], employees: [],
+      webCheckProjectIds: ['board'], intakeProjectIds: [], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (pathname.endsWith('/chats')) return r.fulfill({ json: { chats: [] } });
+    const other = batch('other', 'w3');
+    if (pathname.endsWith('/web-check')) return r.fulfill({ json: { enabled: true, sha, employees: [], map,
+      current: searchParams.get('run') === 'prev' ? previous : current,
+      history: searchParams.get('run') === 'prev' ? [current] : [...(retry ? [{ ...batch('retry', 'w1'), status: 'blocked' }] : []), previous,
+        { ...other, mapRevision: 'old' }, { ...other, id: 'different', sha: 'b'.repeat(40) },
+        { ...other, id: 'qa2', environment: 'qa2' }, { ...other, id: 'different-worker', worker: 'other' },
+        { ...other, id: 'repair', status: 'review' }] } });
+    return r.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/check/board?shell=3');
+  await expect(page.getByText('本次通过 1 条')).toBeVisible();
+  const overview = page.getByText('同版累计通过 2 / 3');
+  await overview.click();
+  await page.getByRole('button', { name: '查看 W1 的走查记录' }).click();
+  await expect(page.getByRole('status').filter({ hasText: '记录 prev' })).toBeVisible();
+  await expect(overview).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '路径详情' }).getByRole('heading', { name: '日历w1' })).toBeVisible();
+  retry = true;
+  await page.getByRole('button', { name: '回到最新' }).click();
+  await expect(page.getByText('同版累计通过 1 / 3')).toBeVisible();
 });
 
 test('输入边界取自浏览器实际控件，只读取可复验的范围', async ({ page }) => {

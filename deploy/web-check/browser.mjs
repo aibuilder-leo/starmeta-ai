@@ -127,6 +127,23 @@ async function addListTabs(page, controls) {
   }
 }
 
+// Resolve a repeated glyph through its own visible heading, never its index.
+// Recheck the collapsed option group before every click in a fresh browser.
+const arrow = /^[▶▸►▹▷⯈]$/u;
+async function disclosureTitle(el) {
+  const name = await el.evaluate(node => {
+    const row = node.parentElement, panel = row?.nextElementSibling;
+    const visible = item => item.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (!node.matches('button:not([aria-pressed],[aria-selected])') || node.form || node.closest('form') ||
+        !visible(node) || row?.childElementCount !== 2 || !panel || visible(panel) ||
+        !panel.querySelector('input:is([type=checkbox],[type=radio])')) return '';
+    const label = node.nextElementSibling || node.previousElementSibling;
+    return label?.matches('p,span,b,strong,h2,h3,h4,h5,h6') && visible(label) ? label.innerText : '';
+  });
+  const title = text(name);
+  return title.length <= 60 && /\p{L}/u.test(title) && !sensitive.test(title) ? title : '';
+}
+
 export async function inventory(page) {
   const items = await page.locator('button:visible, a[href]:visible, input:visible, textarea:visible, select:visible, output:visible, [role]:visible, [contenteditable="true"]:visible').all();
   const controls = [];
@@ -144,6 +161,11 @@ export async function inventory(page) {
         ['BUTTON', 'A'].includes(node.tagName) ? node.innerText : node.type === 'button' ? node.value : '')));
     // An icon-only native button may expose a short operation value. Never
     // use fields, form submission values or arbitrary attributes as input.
+    const disclosure = role === 'button' && arrow.test(label);
+    if (disclosure) {
+      label = await disclosureTitle(el);
+      if (!label) continue;
+    }
     let byValue = false;
     if (role === 'button' && /^[\uE000-\uF8FF\s]*$/u.test(label)) {
       const symbol = await el.evaluate(node => node.matches('button[type=button][value]') && !node.form ? node.value : '');
@@ -154,7 +176,7 @@ export async function inventory(page) {
     const unnamed = !label && ['textbox', 'searchbox', 'spinbutton', 'status', 'combobox'].includes(role);
     const name = label || (unnamed ? '唯一未命名控件 · ' + role : '');
     if (!name || name.length > 120 || sensitive.test(name)) continue;
-    const located = find(page, { role, name, unnamed, byValue });
+    const located = find(page, { role, name, unnamed, byValue, disclosure });
     if (await located.count() !== 1 || await located.and(el).count() !== 1) continue;
     const control = { key: 'c' + (controls.length + 1), role, name, blocked: await deniedControl(el, name) };
     if (role === 'link' && !control.blocked) {
@@ -168,6 +190,7 @@ export async function inventory(page) {
     }
     if (unnamed) control.unnamed = true;
     if (byValue) control.byValue = true;
+    if (disclosure) control.disclosure = true;
     if (role === 'status' || !await el.isEnabled() || await el.evaluate(node => node.readOnly === true)) control.readOnly = true;
     const group = text(await el.evaluate(node => node.closest('[role=group],[role=tablist],fieldset')?.getAttribute('aria-label')));
     const pressed = await el.getAttribute('aria-pressed') ?? await el.getAttribute('aria-selected');
@@ -187,6 +210,8 @@ export async function inventory(page) {
   return controls;
 }
 function find(page, control) {
+  if (control.disclosure) return page.getByText(control.name, { exact: true }).locator('..')
+    .locator(':scope > button').and(page.getByRole('button', { name: arrow }));
   if (control.listTab) return page.locator(listTabs + '[data-tab=' + JSON.stringify(control.listTab) + ']')
     .and(page.getByText(control.name, { exact: true }));
   if (control.liveId) return page.locator(liveLeaves).and(page.locator('[id=' + JSON.stringify(control.liveId) + ']'));
@@ -278,7 +303,7 @@ async function navigation(page, controls) {
       current: node.matches('[aria-current]:not([aria-current=false]),[aria-expanded=true]'),
     }));
     if (nav.current) continue;
-    const score = c.section || c.role === 'tab' ? 6 : nav.primary ? 5 : c.role === 'link' ? 4 :
+    const score = c.section || c.role === 'tab' ? 6 : nav.primary ? 5 : c.disclosure || c.role === 'link' ? 4 :
       nav.header || nav.panel ? 3 : /查看|搜索|列表|筛选|详情|设置|菜单|帮助|\b(view|search|browse|show|filter|menu|help|details|settings)\b/i.test(c.name) ? 2 : 0;
     if (score) candidates.push({ c, score });
   }
@@ -286,7 +311,7 @@ async function navigation(page, controls) {
 }
 
 const sameControl = (a, b) => a.role === b.role && a.name === b.name && a.liveId === b.liveId &&
-  a.unnamed === b.unnamed && a.byValue === b.byValue && a.listTab === b.listTab;
+  a.unnamed === b.unnamed && a.byValue === b.byValue && a.listTab === b.listTab && a.disclosure === b.disclosure;
 
 // Never follow an externally supplied locator or trust an earlier name
 // after navigation. Re-open from the entry for each independent branch.
@@ -299,7 +324,8 @@ async function openBranch(browser, entry, dev, base, c) {
   try {
     const el = find(page, c);
     if (!await clean() || await el.count() !== 1 || !await el.isVisible() || !await el.isEnabled() ||
-        await deniedControl(el, c.name) || c.section && (await sectionFor(el))?.id !== c.section.id) throw Error('restricted');
+        await deniedControl(el, c.name) || c.disclosure && await disclosureTitle(el) !== c.name ||
+        c.section && (await sectionFor(el))?.id !== c.section.id) throw Error('restricted');
     const original = new Set(await contentLines(page));
     await el.click();
     await delay(600);
@@ -428,7 +454,53 @@ export async function resolveToggle(page, target, controls) {
   const exact = find(page, changed);
   return await exact.count() === 1 && await exact.and(el).count() === 1 ? changed : target;
 }
-async function observe(page, [key, test, expected]) {
+// Only compare an unambiguous, visible result count. A changed total, a
+// blank list or an unrelated empty-state message is not proof of filtering.
+const countLine = /^(?:showing|displaying|显示|已显示|正在显示)\s*(\d{1,9})\s*(?:of|\/|，?共)\s*(\d{1,9})\s*([\p{L} ]{0,36})[.。]?$/iu;
+export async function resultCounter(page) {
+  const matches = await page.getByText(countLine).all();
+  if (matches.length > 12) return;
+  let count;
+  for (const item of matches) {
+    if (!await item.isVisible()) continue;
+    const element = await item.elementHandle({ timeout: 700 });
+    const match = countLine.exec(text(await visibleText(element)));
+    if (!match) continue;
+    const shown = Number(match[1]), total = Number(match[2]);
+    if (count || !total || shown > total) return;
+    count = { element, shown, total, unit: match[3].toLowerCase() };
+  }
+  return count;
+}
+
+async function currentTotal(page, before) {
+  const after = await resultCounter(page);
+  if (after) {
+    if (before.total === after.total && before.unit === after.unit &&
+        await before.element.evaluate((node, other) => node === other, after.element)) return after.shown;
+    return;
+  }
+  if (!await before.element.isVisible()) return;
+  const line = text((await visibleText(before.element)).split('\n')[0]);
+  if (/^(?:no (?:[\p{L} ]{1,36} )?(?:match(?:es)?(?: (?:your |the )?(?:filters?|search|criteria|query))?|found)|无匹配项|未找到(?:符合条件的|匹配的)?(?:结果|记录|商品))[.。!！]?$/iu.test(line)) return 0;
+}
+
+export async function compareResults(page, before, expected, middle) {
+  const restore = expected === '恢复初始数量';
+  const shown = before?.shown ? await currentTotal(page, before) : undefined;
+  if (shown === undefined || restore && middle === undefined) {
+    return { check: '结果数', expected, actual: '未找到', ok: false };
+  }
+  const steps = restore ? [before.shown, middle, shown] : [before.shown, shown];
+  const actual = steps.map(n => n + '/' + before.total).join(' → ');
+  const narrowed = steps[1] > 0 && steps[1] < before.shown;
+  const ok = expected === '无匹配项' ? shown === 0 : restore ? narrowed && shown === before.shown :
+    expected === '减少且非空' && narrowed;
+  return { check: '结果数', expected, actual, ok };
+}
+
+async function observe(page, [key, test, expected], before, middle) {
+  if (test === 'results') return compareResults(page, before, expected, middle);
   const target = control(key);
   let actual = '未找到';
   if (key === 'page') {
@@ -460,6 +532,11 @@ async function walk(browser, path) {
   let outcome = 'blocked', note = '';
   try {
     if (stats.unstable) { note = '页面或依赖服务未就绪'; throw Error('startup'); }
+    const compare = path.expect.some(([, rule]) => rule === 'results');
+    const restore = path.expect.some(([, rule, value]) => rule === 'results' && value === '恢复初始数量');
+    let middle;
+    const before = compare ? await resultCounter(page) : undefined;
+    if (compare && !before?.shown) { note = '无法唯一核对筛选前的结果数量'; throw Error('no_count'); }
     if (path.expect.every(([, op]) => ['visible', 'text', 'absent', 'content', 'section'].includes(op)) &&
         (await Promise.all(path.expect.map(e => observe(page, e)))).every(o => o.ok)) {
       note = '执行前已满足全部页面预期，缺少有效变化'; throw Error('no_change');
@@ -467,7 +544,8 @@ async function walk(browser, path) {
     for (const [key, op, value] of path.actions) {
       const target = op === 'click' ? await resolveToggle(page, control(key), plan.controls) : control(key);
       const el = find(page, target);
-      if (target.blocked || target.readOnly || await el.count() !== 1 || !await el.isVisible() || await deniedControl(el, target.name)) {
+      if (target.blocked || target.readOnly || await el.count() !== 1 || !await el.isVisible() ||
+          await deniedControl(el, target.name) || target.disclosure && await disclosureTitle(el) !== target.name) {
         note = '入口受限或已变化，需重新建图'; break;
       }
       if (target.section) {
@@ -482,13 +560,26 @@ async function walk(browser, path) {
           context.pages().length !== 1 || new URL(page.url()).origin !== origin) {
         note = stats.denied ? '写请求已拦截' : '页面受限或未就绪'; break;
       }
+      if (restore && frames.length === path.actions.length - 1) {
+        if (target.role !== 'checkbox' || !await el.isChecked()) {
+          note = '无法核实勾选后的筛选状态'; break;
+        }
+        // Capture the reduced list before undoing this one selection.
+        for (let n = 0; n < 5; n++) {
+          middle = await currentTotal(page, before);
+          if (middle !== undefined && middle !== before.shown) break;
+          await delay(230);
+        }
+      }
       const verb = { click: '点击', fill: '输入', select: '选择', enter: '回车' }[op];
-      frames.push(await frame(page, verb + ' · ' + target.name + (value ? ' → ' + value : ''), await describeState(page, target)));
+      const state = restore && frames.length === path.actions.length - 1 && middle !== undefined ?
+        target.name + ' 已勾选 · 结果数 ' + middle + '/' + before.total : await describeState(page, target);
+      frames.push(await frame(page, verb + ' · ' + target.name + (value ? ' → ' + value : ''), state));
       if (stats.denied || stats.noAccess) { note = stats.noAccess ? '缺少测试身份' : '写请求已拦截'; break; }
     }
     if (!note) {
       for (let n = 0; n < 5; n++) {
-        const observations = await Promise.all(path.expect.map(e => observe(page, e)));
+        const observations = await Promise.all(path.expect.map(e => observe(page, e, before, middle)));
         frames.at(-1).observations = observations;
         outcome = observations.every(o => o.ok) ? 'pass' : 'fail';
         if (outcome === 'pass') break;
@@ -496,7 +587,7 @@ async function walk(browser, path) {
       }
       const final = frames.at(-1);
       if (final.observations.some((o, i) =>
-        (!o.ok && o.actual === '未找到' && path.expect[i][0] !== 'page') || (path.expect[i][1] === 'content' && !o.actual))) {
+        (!o.ok && o.actual === '未找到' && (path.expect[i][0] !== 'page' || path.expect[i][1] === 'results')) || (path.expect[i][1] === 'content' && !o.actual))) {
         note = '当前没有可核对的结果区域，需重新建图';
         outcome = 'blocked';
       }

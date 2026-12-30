@@ -54,6 +54,17 @@ describe('Web 项目走查', () => {
     for (const patch of [{ frame: verdict }, { next: [{ key: 'c3', frame: verdict }] }, { aliases: ['#link'] }])
       expect(WebScene.safeParse({ ...scene, ...patch }).success).toBe(false);
   });
+  it('only accepts named disclosure buttons and page-level result comparisons', () => {
+    const button = { key: 'c1', role: 'button', name: '类别', disclosure: true, blocked: false };
+    expect(WebControl.parse(button)).toEqual(button);
+    for (const patch of [{ role: 'link' }, { unnamed: true }, { byValue: true }, { pressed: false }, { disclosure: 'selector' }])
+      expect(WebControl.safeParse({ ...button, ...patch }).success).toBe(false);
+    const p = { title: '按地区筛选', goal: '筛选后只显示部分条目', actions: [['c2', 'click', '']] };
+    expect(WebPath.safeParse({ ...p, expect: [['page', 'results', '减少且非空']] }).success).toBe(true);
+    for (const condition of [['c2', 'results', '减少且非空'], ['page', 'results', '自行猜测']])
+      expect(WebPath.safeParse({ ...p, expect: [condition] }).success).toBe(false);
+  });
+
   it('accepts bounded text limits, never a caller-supplied validation program', () => {
     const control = { key: 'c1', role: 'textbox', name: '标题', blocked: false, maxLength: 120 };
     expect(WebControl.parse(control)).toEqual(control);

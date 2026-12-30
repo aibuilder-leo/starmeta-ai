@@ -10,7 +10,7 @@ const STATIC_ROUTES = new Set([
 ]);
 const RESOURCE_ROUTES = new Set([
   's', 'studio/tasks', 'studio/employees', 'v2/s', 'v2/e', 'v3/w', 'v3/e', 'v3/p', 'v3/releases', 'v3/team',
-  'v3/brief', 'v3/chat', 'v3/dm', 'v3/g', 'v3/groups', 'v3/meetings', 'v3/admin/project', 'v3/assistant', 'v3/explore', 'v3/goals',
+  'v3/brief', 'v3/chat', 'v3/dm', 'v3/g', 'v3/groups', 'v3/meetings', 'v3/admin/project', 'v3/assistant', 'v3/explore', 'v3/check', 'v3/goals',
 ]);
 const PROJECT_TABS = new Set([
   'overview', 'intake', 'members', 'links', 'run', 'knowledge', 'duties', 'releases', 'integrations', 'conventions',
@@ -34,7 +34,7 @@ function allowedRoute(input: string): string | undefined {
     const path = input.slice(3).split('?', 1)[0] ?? '';
     const route = path.endsWith('/') ? path.slice(0, -1) : path;
     // The global entry has no identifier. Keep rejecting an empty project segment.
-    if (path === 'v3/explore' || STATIC_ROUTES.has(route)) return input;
+    if (path === 'v3/explore' || path === 'v3/check' || STATIC_ROUTES.has(route)) return input;
     // Match the project tab separately so it can never stand in for a resource identifier.
     const project = /^v3\/(?:admin\/project|p)\/([^/]+)\/([^/]+)$/.exec(route);
     const slash = route.lastIndexOf('/');
