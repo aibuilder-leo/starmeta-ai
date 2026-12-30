@@ -26,3 +26,37 @@ test('预览操作边界保留结果控件并禁止表单、敏感输入与越�
   expect(found.filter(c => c.blocked).map(c => c.name)).toEqual(['外站', '项目一', '继续']);
   expect(found.find(c => c.name === '查看')).toMatchObject({ blocked: false });
 });
+
+test('无文字图标只接受唯一短按钮标识，拒绝表单值、敏感值和危险操作', async ({ page }) => {
+  await page.setContent('<button type="button" value="forward"><i></i></button>' +
+    '<button type="button" value="*"><i>&#xf000;</i></button>' +
+    '<button type="button" value="stable" aria-label="打开详情"></button>' +
+    '<button type="button" value="delete"><i></i></button><button type="button" value="secret"></button>' +
+    '<button type="button" value="back"></button><button type="button" value="back"></button>' +
+    '<button type="button" value="https://example.invalid"></button>' +
+    '<form><button type="button" value="hidden"></button></form><input value="private">');
+  const found = await controls(page);
+  expect(found.filter(c => c.byValue).map(c => [c.name, c.blocked])).toEqual([
+    ['forward', false], ['*', false], ['delete', true],
+  ]);
+  expect(found.some(c => c.name === '打开详情' && !c.byValue)).toBe(true);
+  expect(found.some(c => c.name === 'private')).toBe(false);
+});
+
+test('互斥组允许切换后名称增加限定词，同时拦下意图或组成员变化', async ({ page }) => {
+  const { resolveToggle } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  const render = (first: string, other: string, pressed: boolean) => page.setContent(
+    `<div role="group" aria-label="模式"><button aria-pressed="${pressed}">${first}</button>` +
+    `<button aria-pressed="${!pressed}">${other}</button></div>`);
+  await render('阅读', '编辑', true);
+  const peers = await controls(page);
+  const name = async () => (await resolveToggle(page, peers[0], peers)).name;
+  await render('仅阅读', '编辑', false);
+  expect(await name()).toBe('仅阅读');
+  await render('删除阅读', '编辑', false);
+  expect(await name()).toBe('阅读');
+  await render('仅阅读', '新增', false);
+  expect(await name()).toBe('阅读');
+  await render('仅阅读', '编辑', true);
+  expect(await name()).toBe('阅读');
+});

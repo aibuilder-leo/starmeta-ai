@@ -16,7 +16,8 @@ const isUnsafe = el => el.evaluate(node => ({
   private: node.tagName === 'INPUT' && /^(password|email|file|tel|hidden)$/i.test(node.type) ||
     !!node.closest('[autocomplete*="password"],[autocomplete="one-time-code"]'),
   other: node.tagName === 'A' && (node.origin !== node.ownerDocument.location.origin || node.hasAttribute('download') || node.target === '_blank'),
-  id: [node.getAttribute('name'), node.getAttribute('data-action'), node.id, node.getAttribute('title'), node.getAttribute('aria-label')].join(' '),
+  id: [node.getAttribute('name'), node.getAttribute('data-action'), node.id, node.getAttribute('title'), node.getAttribute('aria-label'),
+    node.tagName === 'BUTTON' ? [node.value, node.innerText, node.querySelector('i,svg')?.getAttribute('class')].join(' ') : ''].join(' '),
 }));
 async function deniedControl(el, name) {
   const flags = await isUnsafe(el);
@@ -41,13 +42,23 @@ export async function inventory(page) {
     if (!label) label = text(await el.evaluate(node => node.getAttribute('aria-label') ||
       node.getAttribute('placeholder') || (['button', 'link', 'tab'].includes(node.getAttribute('role')) ||
         ['BUTTON', 'A'].includes(node.tagName) ? node.innerText : node.type === 'button' ? node.value : '')));
+    // An icon-only native button may expose a short operation value. Never
+    // use fields, form submission values or arbitrary attributes as input.
+    let byValue = false;
+    if (role === 'button' && /^[\uE000-\uF8FF\s]*$/u.test(label)) {
+      const symbol = await el.evaluate(node => node.matches('button[type=button][value]') && !node.form ? node.value : '');
+      if (!/^\p{L}[\p{L}_-]{0,19}$|^[\p{Sm}*/%.-]$/u.test(symbol)) continue;
+      label = symbol;
+      byValue = true;
+    }
     const unnamed = !label && ['textbox', 'searchbox', 'spinbutton', 'status', 'combobox'].includes(role);
     const name = label || (unnamed ? '唯一未命名控件 · ' + role : '');
     if (!name || name.length > 120 || sensitive.test(name)) continue;
-    const located = find(page, { role, name, unnamed });
+    const located = find(page, { role, name, unnamed, byValue });
     if (await located.count() !== 1 || await located.and(el).count() !== 1) continue;
     const control = { key: 'c' + (controls.length + 1), role, name, blocked: await deniedControl(el, name) };
     if (unnamed) control.unnamed = true;
+    if (byValue) control.byValue = true;
     if (role === 'status' || !await el.isEnabled() || await el.evaluate(node => node.readOnly === true)) control.readOnly = true;
     const group = text(await el.evaluate(node => node.closest('[role=group],[role=tablist],fieldset')?.getAttribute('aria-label')));
     const pressed = await el.getAttribute('aria-pressed') ?? await el.getAttribute('aria-selected');
@@ -65,6 +76,7 @@ export async function inventory(page) {
   return controls;
 }
 function find(page, control) {
+  if (control.byValue) return page.getByRole('button').and(page.locator('button[type=button][value=' + JSON.stringify(control.name) + ']'));
   if (control.unnamed) return page.getByRole(control.role, { name: '', exact: true });
   const el = page.getByRole(control.role, { name: control.name, exact: true });
   if (!['textbox', 'searchbox', 'spinbutton'].includes(control.role)) return el;
@@ -101,6 +113,28 @@ async function open(browser) {
   return { context, page, stats };
 }
 const control = key => plan.controls.find(c => c.key === key);
+// Some toggles add a qualifier to their label on a state change. Only
+// rebind a unique, safe toggle in an otherwise unchanged named group.
+export async function resolveToggle(page, target, controls) {
+  if (!target.group || target.pressed === undefined || target.role !== 'button' ||
+    target.byValue || target.blocked || target.readOnly || await find(page, target).count()) return target;
+  const peers = controls.filter(c => c.role === target.role && c.group === target.group);
+  const group = page.getByRole('group', { name: target.group, exact: true });
+  const buttons = group.getByRole(target.role);
+  const idx = peers.indexOf(target);
+  if (peers.length < 2 || idx < 0 || await group.count() !== 1 || await buttons.count() !== peers.length) return target;
+  for (const [i, peer] of peers.entries()) {
+    if (i !== idx && await buttons.nth(i).and(find(page, peer)).count() !== 1) return target;
+  }
+  const el = buttons.nth(idx);
+  const name = text(await el.evaluate(node => node.getAttribute('aria-label') || node.innerText));
+  const pressed = await el.getAttribute('aria-pressed');
+  if (!name.includes(target.name) || name.length > 120 || pressed !== String(!target.pressed) ||
+    !await el.isEnabled() || await deniedControl(el, name)) return target;
+  const changed = { ...target, name };
+  const exact = find(page, changed);
+  return await exact.count() === 1 && await exact.and(el).count() === 1 ? changed : target;
+}
 async function observe(page, [key, test, expected]) {
   const target = control(key);
   let actual = '未找到';
@@ -109,20 +143,7 @@ async function observe(page, [key, test, expected]) {
     actual = exists ? expected : '未出现';
     return { check: test === 'text' ? '页面包含' : '页面不含', expected, actual, ok: test === 'text' ? exists : !exists };
   }
-  let el = find(page, target);
-  if (test === 'pressed' && target.group && await el.count() === 0) {
-    // A selected button can change its label. Match the remaining group member
-    // only when all peers retain their exact names and positions.
-    const peers = plan.controls.filter(c => c.role === target.role && c.group === target.group);
-    const group = page.getByRole('group', { name: target.group, exact: true });
-    const buttons = group.getByRole(target.role);
-    const idx = peers.indexOf(target);
-    if (peers.length > 1 && idx >= 0 && await group.count() === 1 && await buttons.count() === peers.length) {
-      const unchanged = await Promise.all(peers.map((c, i) => i === idx ||
-        buttons.nth(i).and(find(page, c)).count().then(n => n === 1)));
-      if (unchanged.every(Boolean)) el = buttons.nth(idx);
-    }
-  }
+  const el = find(page, test === 'pressed' ? await resolveToggle(page, target, plan.controls) : target);
   const visible = await el.count() === 1 && await el.isVisible();
   if (test === 'visible') actual = String(visible);
   else if (visible) {
@@ -146,7 +167,7 @@ async function walk(browser, path) {
       note = '执行前已满足全部页面预期，缺少有效变化'; throw Error('no_change');
     }
     for (const [key, op, value] of path.actions) {
-      const target = control(key);
+      const target = op === 'click' ? await resolveToggle(page, control(key), plan.controls) : control(key);
       const el = find(page, target);
       if (target.blocked || target.readOnly || await el.count() !== 1 || !await el.isVisible() || await deniedControl(el, target.name)) {
         note = '入口受限或已变化，需重新建图'; break;
