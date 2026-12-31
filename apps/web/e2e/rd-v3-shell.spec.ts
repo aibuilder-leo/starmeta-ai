@@ -2244,6 +2244,32 @@ test('SkyCoder 报告首周默认预览本周，手动切到上岗前仍保留�
   await expect(date).toHaveValue('2024-12-25');
 });
 
+test('SkyCoder 日周报可以按标题浏览，窄屏能读到完整的交付和待办', async ({ page }) => {
+  await mock(page);
+  const sections = [
+    { title: '本周通过 3 项，1 项来自上周', content: '本周新接 2 项工作，另有 1 项上周送审的修复通过验收。' },
+    { title: '还有 1 份报告待审', content: '运行环境核查报告已送审，等待负责人确认。' },
+  ];
+  await page.route('**/rd-api/api/settings/kstaff/schedule', route =>
+    route.fulfill({ json: { employeeCode: 'demo', stopped: false, schedule: null } }));
+  await page.route('**/rd-api/api/settings/kstaff?*', route => route.fulfill({ json: {
+    subject: '星伴', employeeCode: 'demo', start: '2025-02-03', end: '2025-02-09', dataStart: '2025-02-03',
+    blocked: '仅预览', reports: [{ kind: 'work-report', sections, blocked: null, receipt: null }],
+    summary: { projects: 1, received: 2, children: 0, verified: 2, reviewed: 3, accepted: 3, firstPassRate: null, activity: [] },
+  } }));
+  await page.goto('/#/v3/admin/settings/kstaff?shell=3');
+  const reports = page.getByRole('region', { name: 'SkyCoder 工作报告' });
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 845 });
+    for (const section of sections) {
+      await expect(reports.getByRole('heading', { name: section.title })).toBeVisible();
+      await expect(reports.getByText(section.content)).toBeVisible();
+    }
+    expect(await reports.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    await expect(reports.getByRole('button', { name: '自动上报 · 关闭' })).toBeVisible();
+  }
+});
+
 test('从任务需求查看排版、原文和计划，按实际记录追溯自动接单和经验', async ({ page }) => {
   await mock(page);
   await page.addInitScript(() => localStorage.setItem('starmate-shell', '3'));

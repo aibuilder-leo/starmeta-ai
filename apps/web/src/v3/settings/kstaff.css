@@ -42,6 +42,18 @@
 .kstaff .kstaff-item { display: grid; gap: 9px; min-width: 0; border-top: 1px solid var(--kr-line); padding-top: 16px; }
 .kstaff .kstaff-item b { font-size: 15px; }
 .kstaff .kstaff-sections, .kstaff .kstaff-metrics { display: grid; gap: 8px; }
+.kstaff .kr-story { counter-reset: part; display: grid; gap: 18px; padding-block: 6px; min-width: 0; }
+.kstaff .kr-story > div { counter-increment: part; position: relative; padding-left: 32px; min-width: 0; }
+.kstaff .kr-story > div::before {
+  content: counter(part, decimal-leading-zero); position: absolute; left: 0; top: 2px;
+  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--kr-blue); line-height: 20px;
+}
+.kstaff .kr-story h3 { margin: 0 0 5px; font-size: 16px; line-height: 1.5; font-weight: 650; text-wrap: pretty; }
+.kstaff .kr-story p { margin: 0; max-width: 48em; font-size: 14px; line-height: 1.8; text-wrap: pretty; color: var(--fg-2, inherit); }
+@container reports (max-width: 440px) {
+  .kstaff .kr-story > div { padding-left: 0; }
+  .kstaff .kr-story h3 { padding-left: 26px; font-size: 15px; }
+}
 .kstaff .kstaff-metrics > div { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 .kstaff .kstaff-metrics p { font-weight: 600; font-variant-numeric: tabular-nums; }
 .kstaff .kstaff-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }

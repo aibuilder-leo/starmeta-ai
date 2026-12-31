@@ -3,6 +3,7 @@ import { ErrorCodes, KstaffDay, KstaffEmployeeCode, METRICS_MIN_RATIO_SAMPLE, ON
   type KstaffKind, type KstaffQuery, type KstaffSummary } from '@starmeta-ai/contracts/rd';
 import { legacyOnboardingGoal, onboardingQuery } from './control-plane/employee-stats';
 import type { Db } from './db';
+import { workSections } from './kstaff-work-report';
 import { measuredCost } from './metrics';
 
 const metricNames = { reviewed: '收到审阅结果的工作项数', accepted: '人工验收通过的工作项数', firstPassRate: '一次通过率' };
@@ -29,7 +30,8 @@ export function reportPeriod({ periodType, period }: KstaffQuery, now: Date) {
   const until = new Date(next.getTime() - 8 * 3_600_000).toISOString();
   if (since > now.toISOString()) throw new RdError(ErrorCodes.validation, '请选择已开始的周期');
   const today = kstaffBeijingDay(now);
-  return { start, end, since, until, through: today < end ? today : end };
+  const asOf = periodType !== 'monthly' && now.toISOString() < until ? now.toISOString() : undefined;
+  return { start, end, since, until, through: today < end ? today : end, asOf };
 }
 
 function beijingMidnight(date: string) {
@@ -60,7 +62,9 @@ const outcomes = `WITH roots AS (${roots}), reviewed AS (
 export function collectKstaff(db: Db, query: KstaffQuery, range: ReturnType<typeof reportPeriod>, product?: KstaffProduct) {
   const dataStart = product?.startDate && product.startDate > range.start ? product.startDate : range.start;
   const since = beijingMidnight(dataStart);
-  const window = [since, range.until];
+  // Keep the calendar end for submission guards. An in-progress preview stops at the time printed in the report.
+  const until = range.asOf ? new Date(Date.parse(range.asOf) + 1).toISOString() : range.until;
+  const window = [since, until];
   const exclusions = [ONBOARDING_GOAL, legacyOnboardingGoal];
   // A reworked delivery counts once. The first decision may predate this period.
   const { reviewed, accepted, firstPassed } = db.get<{ reviewed: number; accepted: number; firstPassed: number }>(`
@@ -78,7 +82,8 @@ export function collectKstaff(db: Db, query: KstaffQuery, range: ReturnType<type
     FROM roots WHERE created_at>=? AND created_at<?`, ...exclusions, ...window, ...window, ...window)!;
 
   // A read-only preflight may be looking at a database from before Galaxy intake was installed.
-  const autoClaims = work.received && db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intake_claims'")
+  const hasIntake = !!db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='intake_claims'");
+  const autoClaims = work.received && hasIntake
     ? db.get<{ n: number }>(`WITH roots AS (${roots}) SELECT COUNT(*) AS n FROM roots r
       JOIN intake_claims c ON c.task_id=r.id JOIN intake_bindings b ON b.id=c.binding AND b.project_id=r.project_id
       JOIN intake_events e ON e.binding=c.binding AND e.event_key=c.card_id AND e.object_key='issue:'||c.issue
@@ -88,17 +93,20 @@ export function collectKstaff(db: Db, query: KstaffQuery, range: ReturnType<type
     autoClaims && `自动接手 Galaxy 问题 ${autoClaims} 个`,
     work.wps && `来自 WPS 协作 ${work.wps} 个`,
     work.github && `来自 GitHub 评论 ${work.github} 个`,
-  ].filter(Boolean);
+  ].filter((label): label is string => typeof label === 'string');
   const intake = work.received
     ? `星伴本期接到 ${work.projects} 个项目的 ${work.received} 个主工作项${sources.length ? '，' + sources.join('，') : ''}。`
     : '本期没有新接的主工作项。';
   const collaboration = work.children ? `本期拆出 ${work.children} 个协作子任务，子任务不另计交付。` : '';
   const verification = work.verified ? `本期有 ${work.verified} 个主工作项留下验证通过记录。` : '';
   const review = reviewed ? `${reviewed} 个主工作项收到人工审阅结果，其中 ${accepted} 个通过验收。` : '';
-  const sections = [
+  const sections = query.periodType === 'monthly' ? [
     { title: '任务与协作', content: intake + collaboration },
     { title: '验证与验收', content: verification + review || '本期没有新增的验证通过记录，也没有收到人工审阅结果。' },
-  ];
+  ] : workSections(db, {
+    weekly: query.periodType === 'weekly', since, until, asOf: range.asOf, outcomes, exclusions, hasIntake,
+    work, sources, reviewed, accepted,
+  });
   let notice: string | undefined;
   if (accepted) {
     // Budgets are cumulative. Attribute each tree once, on first acceptance, never as period spend.
