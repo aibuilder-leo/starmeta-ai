@@ -105,7 +105,7 @@ export function collectKstaff(db: Db, query: KstaffQuery, range: ReturnType<type
     { title: '验证与验收', content: verification + review || '本期没有新增的验证通过记录，也没有收到人工审阅结果。' },
   ] : workSections(db, {
     weekly: query.periodType === 'weekly', since, until, asOf: range.asOf, outcomes, exclusions, hasIntake,
-    work, sources, reviewed, accepted,
+    work, sources, accepted,
   });
   let notice: string | undefined;
   if (accepted) {
