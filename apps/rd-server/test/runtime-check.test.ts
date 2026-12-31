@@ -10,6 +10,7 @@ import { apiResults, failedRequest, mapApiPaths } from '../src/web-check/api';
 import { allowedPath, develop, type Ask } from '../src/web-check/model';
 import { hash, now, WebSource } from '../src/web-check/source';
 import { variation } from '../src/web-check/loop';
+import { attest } from '../src/web-check/probe';
 import { removeTestDir } from './helpers';
 
 const roots: string[] = [];
@@ -119,8 +120,12 @@ async function prepare(spec = contract) {
     { index: 3, area: '笔记', title: '删除', goal: '删除后无法按原标识访问' },
   ] });
   const routes = await mapApiPaths(ask, controls, 'test_list_notes');
-  const replay = (p: WebRoute, rows: ReturnType<typeof entry>[], variant = false) =>
-    apiResults({ operations, entry: base, traces: [rows] }, controls, [{ ...p, variant }]).walks[0]!;
+  const replay = (p: WebRoute, rows: ReturnType<typeof entry>[], variant = false) => {
+    const paths = [{ ...p, variant }];
+    const { walks } = apiResults({ operations, entry: base, traces: [rows] }, controls, paths);
+    attest(paths, walks, controls);
+    return walks[0]!;
+  };
   return { operations, resolveCalls, controls, list: routes[0]!, del: routes[1]!, replay };
 }
 describe('isolated API verification', () => {
@@ -176,6 +181,9 @@ describe('isolated API verification', () => {
     for (const bad of [{ count: 0 }, { count: 2 }, { page: 1 }, { pageSize: 20 }, { total: 3 }, { matchesSecond: false }])
       expect(verify(bad).outcome).toBe('fail');
     const failure = verify({ count: 0, matchesSecond: false });
+    const paths = [{ ...list, variant: true }];
+    expect(() => attest(paths, [failure])).toThrow();
+    expect(() => attest(paths, [{ ...failure, frames: failure.frames.slice(0, -1) }], controls)).toThrow();
     const request = failedRequest(list, failure, controls);
     expect(request).toMatchObject({ path: '/v1/ListNotes', response: { count: 0, matchesSecond: false } });
     expect(request?.contract).toContain('第二条');

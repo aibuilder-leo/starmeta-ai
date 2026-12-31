@@ -31,7 +31,7 @@ export const allowedApiPath = (path: Program, controls: WebControl[]) => program
   JSON.stringify(p.actions) === JSON.stringify(path.actions) && JSON.stringify(p.expect) === JSON.stringify(path.expect));
 
 const secondPage = '第二页仅返回原列表的第二条记录，且总数不变';
-function expectations(route: WebRoute, controls: WebControl[], variant: boolean) {
+export function apiExpectations(route: WebRoute, controls: WebControl[], variant: boolean) {
   const last = route.expect.at(-1);
   if (!variant || !last || !controls.find(c => c.key === last[0])?.api?.crossPage) return route.expect;
   return [...route.expect, [last[0], 'http', secondPage] as const];
@@ -41,7 +41,7 @@ function expectations(route: WebRoute, controls: WebControl[], variant: boolean)
 // failing request. No generated identifiers, hidden inputs or other handlers.
 export function failedRequest(route: WebRoute, issue: WebWalk, controls: WebControl[]) {
   const index = issue.frames.at(-1)?.observations.findIndex(o => !o.ok) ?? -1;
-  const step = expectations(route, controls, issue.variant)[index];
+  const step = apiExpectations(route, controls, issue.variant)[index];
   if (step?.[1] !== 'http') return;
   const op = controls.find(c => c.key === step[0])?.api;
   const reply = issue.frames[index + 1]?.http;
@@ -139,7 +139,7 @@ export function apiResults(output: unknown, mapped: WebControl[], paths: (WebRou
     requireWeb(allowedApiPath(path, mapped), '无法核对本次接口走查的步骤和预期。');
     const observations: WebFrame['observations'] = [];
     const frames: WebFrame[] = [{ ...entry, observations: [], action: '读取本次服务的接口声明' }];
-    const expectedSteps = expectations(path, mapped, path.variant);
+    const expectedSteps = apiExpectations(path, mapped, path.variant);
     requireWeb(rows.length <= expectedSteps.length, '返回了未确认的接口请求。');
     for (const [index, row] of rows.entries()) {
       const [key, , expected] = expectedSteps[index]!;
