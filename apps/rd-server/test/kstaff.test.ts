@@ -46,7 +46,7 @@ it('uses Beijing calendar boundaries and pools reviews across projects and agent
     expect(summary.activity[6]).toEqual({ date: range.end, received: 0, accepted: 0 });
     const current = reportPeriod(weekly, new Date('2024-12-31T16:00:00.000Z'));
     expect(collectKstaff(db, weekly, current).summary.activity.at(-1)?.date).toBe('2025-01-01');
-    expect(reports[0]?.sections[0]?.content).toContain('星伴本期接到 2 个项目的 8 个主工作项');
+    expect(reports[0]?.sections[0]?.content).toContain('SkyCoder 在 2 个项目中新接 8 项工作');
     expect(reports[1]?.metrics).toEqual([{ metric_id: 1, data: '7' }, { metric_id: 2, data: '6' }, { metric_id: 3, data: '71.4%' }]);
     expect(reports[2]?.blocked).toBeTruthy();
     expect(JSON.stringify(reports)).not.toContain('private');
@@ -124,10 +124,10 @@ it('uploads one daily report for all projects and invalidates a preview when ano
     const done = await view();
     expect(done.reports[0]?.receipt?.status).toBe('success');
     expect((await submit(done, 'repeat')).statusCode).toBe(409);
-    expect(uploads).toEqual([{ employee_code: 'v1', period_type: 'daily', period: day.period, sections: [
-      { title: '任务与协作', content: expect.stringMatching(/2 个项目的 2 个主工作项.*1 个协作子任务/) },
-      { title: '验证与验收', content: expect.stringContaining('其中 2 个通过验收') },
-    ] }]);
+    expect(uploads).toEqual([{ employee_code: 'v1', period_type: 'daily', period: day.period,
+      sections: current.reports[0]!.sections }]);
+    expect(current.reports[0]!.sections[0]).toMatchObject({ title: '2 项开发工作通过验收',
+      content: expect.stringMatching(/2 个项目中新接 2 项工作，其中 2 项已通过验收.*\s+另有 1 个协作子任务/) });
   } finally { await pair.server.release(); removeTestDir(pair.dir); }
 });
 
@@ -164,7 +164,7 @@ it('requires a platform admin even when the project belongs to another user, rec
     expect(unbound.subject).toBe('星伴');
     expect(unbound.blocked).toBeTruthy();
     expect(unbound.reports[0]!.sections.map(s => s.content)).toEqual([
-      '本期没有新接的主工作项。', '本期没有新增的验证通过记录，也没有收到人工审阅结果。',
+      '没有新接任务，也没有新增的送审、验证通过或人工审阅记录。',
     ]);
     const { knowledge, database } = server.cp.store;
     const proposal = knowledge.createMemory({ scope: 'employee', scopeRef: employeeId, state: 'proposed', text: 'private note', sourceKind: 'manual' });
@@ -240,10 +240,10 @@ it('sums accepted task trees once, attributes work to the right period, omits un
       'e' + version, version, range.since);
     }
     const reports = collectKstaff(db, weekly, range, product).reports;
-    expect(reports[0]?.sections[0]?.content).toContain('2 个主工作项，触发器发起 1 个，来自 WPS 协作 1 个');
+    expect(reports[0]?.sections[0]?.content).toContain('触发器发起 1 个，来自 WPS 协作 1 个');
     expect(reports[0]?.sections[0]?.content).toContain('2 个协作子任务');
-    expect(reports[0]?.sections[1]?.content).toContain('1 个主工作项留下验证通过记录');
-    expect(reports[0]?.sections[2]?.content).toContain('140 毫');
+    expect(reports[0]?.sections[0]?.content).toContain('1 项通过验证');
+    expect(reports[0]?.sections.at(-1)?.content).toContain('140 毫');
     expect(reports[1]?.metrics).toEqual([{ metric_id: 1, data: '1' }, { metric_id: 2, data: '1' }]);
     expect(JSON.stringify(reports)).not.toMatch(/sensitive|private comment|peer/);
     db.run("UPDATE tasks SET budget_json='{}' WHERE id='nested'");

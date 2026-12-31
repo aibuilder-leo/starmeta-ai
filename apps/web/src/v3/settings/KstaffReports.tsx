@@ -114,13 +114,15 @@ export function KstaffReports() {
         {preview.reports.map(report => {
           const { kind, receipt } = report;
           const action = kstaffNextAction(report, preview.blocked);
+          const narrative = kind === 'work-report' && periodType !== 'monthly';
           return <div key={kind} className="kstaff-item">
             <div className="kstaff-head"><b><WorkspaceIcon name={icons[kind]} />{names[kind]}</b>
               {receipt && <span className="kstaff-badge" data-status={receipt.status} role="status">{report.changed && '上版'}{statuses[receipt.status]}</span>}
             </div>
-            {report.sections.length > 0 && <div className={kind === 'metric' ? 'kstaff-metrics' : 'kstaff-sections'}>
+            {report.sections.length > 0 && <div className={kind === 'metric' ? 'kstaff-metrics' : narrative ? 'kr-story' : 'kstaff-sections'}>
               {report.sections.map(section => <div key={section.title}>
-                <small>{section.title}</small><p>{section.content}</p>
+                {narrative ? <h3>{section.title}</h3> : <small>{section.title}</small>}
+                <p>{section.content}</p>
               </div>)}
             </div>}
             {report.notice && <small>{report.notice}</small>}

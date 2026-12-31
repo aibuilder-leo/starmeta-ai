@@ -45,9 +45,11 @@ it('schedules the next Beijing boundary strictly after authorization, including 
 it('uses the real admin route and scheduler once per due report, even when all cycles coincide', async () => {
   vi.useFakeTimers({ toFake: ['Date'], now: before });
   const writes: string[] = [];
+  const sentSections = new Map<string, unknown>();
   const config = options(async (url, init) => {
     if (init?.method !== 'POST') return success();
     const body = JSON.parse(String(init.body));
+    if (body.sections) sentSections.set(body.period_type, body.sections);
     writes.push([body.employee_code, body.period_type, body.period, String(url).split('/').at(-1)].join('/'));
     return queued();
   });
@@ -70,6 +72,11 @@ it('uses the real admin route and scheduler once per due report, even when all c
     const plan = KstaffSchedule.parse(saved.json());
     expect(plan.next.weekly).toBe(slot.toISOString());
     expect((await alice.write('PUT', endpoint, payload, 'stale')).statusCode).toBe(409);
+    const at = '2023-12-31T10:00:00.000Z';
+    const db = pair.server.cp.store.database;
+    db.run(`INSERT INTO tasks(id,public_number,title,goal,employee_id,project_id,state,branch,trace_id,budget_json,
+      created_at,updated_at) VALUES ('delivery','task','private','private','emp','p','done','isolated','trace','{}',?,?)`, at, at);
+    db.run("INSERT INTO reviews VALUES ('r','delivery',1,NULL,'accept',NULL,'none','human',?)", at);
     await pair.server.scheduler.tick(before);
     expect(writes).toEqual([]);
     for (let i = 0; i < 8; i++) {
@@ -80,6 +87,15 @@ it('uses the real admin route and scheduler once per due report, even when all c
       'star/daily/2023-12-31/work-report', 'star/weekly/2023-12-25/work-report', 'star/weekly/2023-12-25/metric',
       'star/monthly/2023-12-01/work-report', 'star/monthly/2023-12-01/metric',
     ]);
+    for (const periodType of ['daily', 'weekly'] as const) {
+      const url = path + '?' + new URLSearchParams({ ...query, periodType });
+      const report = KstaffPreview.parse((await alice.read(url)).json()).reports[0]!;
+      expect(report.sections[0]!.title).toContain('通过验收');
+      expect(sentSections.get(periodType)).toEqual(report.sections);
+      expect(report.changed).toBe(false);
+      expect(report.receipt?.status).toBe('success');
+    }
+    expect(sentSections.get('monthly')).toMatchObject([{ title: '任务与协作' }, { title: '验证与验收' }]);
     const done = await preview();
     expect((await settings()).schedule!.last.monthly).toMatchObject({ status: 'success', message: expect.stringContaining('跳过成长记录') });
     expect(done.reports[0]?.receipt?.status).toBe('success');

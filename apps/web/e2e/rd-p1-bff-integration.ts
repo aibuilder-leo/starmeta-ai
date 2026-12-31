@@ -611,7 +611,8 @@ try {
   await expect(reports.getByRole('button', { name: '上报工作记录' })).toHaveCount(0);
   await reports.getByRole('combobox', { name: '周期', exact: true }).selectOption('daily');
   await expect(reports).not.toContainText('回执 42');
-  await expect(reports).toContainText('验证与验收');
+  await expect(reports.locator('.kr-story').getByRole('heading').first()).toBeVisible();
+  await expect(reports.locator('.kr-story p').first()).not.toBeEmpty();
   await expect(reports).not.toContainText('核心指标');
   expect(await reports.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   expect(reportRequests).toHaveLength(basePath ? 6 : 2);
