@@ -6,10 +6,11 @@ import { ancillaryIndex, ContentHash, ErrorCodes, RdError, requestHash, webMapRe
 import type { ControlPlane } from '../control-plane';
 import { employeeProjectPermission } from '../p1/employee-project-permissions';
 import type { PodSandboxProvider } from '../providers/pod-sandbox';
+import { mapApiPaths } from './api';
 import { exercise } from './loop';
 import { allowedPath, dshAsk, mapPaths } from './model';
 import { outlineProduct, productIndex } from './product';
-import { probe } from './probe';
+import { MissingRuntime, probe } from './probe';
 import { hash, head, now, requireWeb, WebBlocked, WebSource } from './source';
 
 export type Owner = { projectId: string; user: string; issuer: string; requireOwner(employeeId?: string): void };
@@ -318,8 +319,9 @@ export class WebChecks {
       const { model } = guard();
       const repo = new WebSource(job.position.repoPath, this.home, run.id, run.sha, protectedPaths);
       const ask = dshAsk(this.home, model, signal, call => { run.calls.push(call); persist(); }, check);
-      const product = productIndex(repo);
-      if (product) {
+      requireWeb(!map || (repo.runtime ?? null) === (map.preview === 'dsh' || map.preview === 'asgi' ? map.preview : null),
+        '产品运行入口已变化，请重新建图。');
+      const outlineOnly = async (product: NonNullable<ReturnType<typeof productIndex>>, reason = '') => {
         requireWeb(!map, '产品入口已变化。已停止沿用旧网页，请重新建图。');
         const label = product.kind === 'desktop' ? '桌面客户端' : '后端服务';
         announce(`已找到 ${product.facts.length} 处${label}源码入口，正在结合相关测试整理路径。`);
@@ -329,9 +331,10 @@ export class WebChecks {
         this.store.setSetting(key, { ids: this.index(key).ids });
         run.outline = outline;
         run.status = 'outline';
-        run.message = `${label} · ${outline.paths.length} 条源码路径，尚未执行。`;
-        return;
-      }
+        run.message = `${reason}${label} · ${outline.paths.length} 条源码路径，尚未执行。`;
+      };
+      const product = repo.runtime ? undefined : productIndex(repo);
+      if (product) return await outlineOnly(product);
       const preview = map ?? repo.discover();
       const execute = async (phase: WebRun['passes'][number]['phase'], sha: string,
         paths: (WebMap['routes'][number] & { variant: boolean })[]) => {
@@ -353,19 +356,31 @@ export class WebChecks {
           message => { if (run.status === 'running') announce(message); else run.message = message; }, save);
         await check(true);
       } else {
-        announce('正在独立环境打开预览，查找可用的按钮、输入框和子页面。');
-        const { controls, scenes, labels, pass } = await execute('discover', run.sha, []);
-        run.survey = WebSurvey.parse({ entry: pass.entry, controls, scenes, hints: preview.hints,
+        const api = preview.preview === 'asgi';
+        announce(api ? '正在启动当前提交的服务，读取接口声明，查找可在临时数据库验证的操作。' :
+          preview.preview === 'dsh' ? '正在从当前提交构建 Web 客户端，用独立配置启动 DSH 并实拍页面。' :
+            '正在独立环境打开预览，查找可用的按钮、输入框和子页面。');
+        const discovered = await execute('discover', run.sha, []).catch(async error => {
+          if (error instanceof MissingRuntime) {
+            const index = productIndex(repo);
+            if (index) { await outlineOnly(index, error.message); return; }
+          }
+          throw error;
+        });
+        if (!discovered) return;
+        const { controls, scenes, labels, pass } = discovered;
+        run.survey = WebSurvey.parse({ entry: pass.entry, http: pass.http, controls, scenes, hints: preview.hints,
           preview: preview.preview, site: preview.site, entryPath: preview.entryPath, sources: preview.sources });
         requireWeb(controls.some(c => !c.blocked && !c.readOnly), '没有可安全操作的入口，请核对测试身份或预览');
-        announce(`已实拍入口和 ${scenes.length} 个页面状态，正在结合已有测试整理常用操作。`);
-        const routes = await mapPaths(ask, controls, labels, 'titles' in preview ? preview.titles : '', scenes, announce);
-        // Preview only in the isolated, write-blocked browser. A sample can never
+        announce(api ? `已读取 ${pass.http?.operations} 个接口路径，正在从 ${controls.length} 项可测操作整理业务路径。` : `已实拍入口和 ${scenes.length} 个页面状态，正在结合已有测试整理常用操作。`);
+        const titles = 'titles' in preview ? preview.titles : '';
+        const routes = api ? await mapApiPaths(ask, controls, titles) : await mapPaths(ask, controls, labels, titles, scenes, announce);
+        // Preview only inside the disposable sandbox. A sample can never
         // serve as the baseline or the independent verdict of a confirmed run.
         const samples = [];
         for (let i = 0; i < routes.length; i += 5) {
           const batch = routes.slice(i, i + 5).map(route => ({ ...route, variant: false }));
-          announce(`已归纳 ${routes.length} 条候选，正在逐步实拍第 ${i + 1} 至 ${i + batch.length} 条`);
+          announce(`已归纳 ${routes.length} 条候选，正在逐步${api ? '实测' : '实拍'}第 ${i + 1} 至 ${i + batch.length} 条`);
           const result = await execute('preview', run.sha, batch);
           samples.push(...result.pass.walks);
         }
@@ -377,7 +392,7 @@ export class WebChecks {
         this.store.setSetting(mapKey(key, draft.revision), draft);
         this.store.setSetting(key, { ...this.index(key), map: draft.revision });
         delete run.survey;
-        const readiness = webMapReadiness(samples);
+        const readiness = webMapReadiness(samples, api);
         run.status = readiness.status;
         run.message = readiness.message;
       }
@@ -394,7 +409,7 @@ export class WebChecks {
       persist();
       this.jobs.delete(projectId);
       if (!lease.sandboxId) this.store.setSetting(leaseKey(projectId), null);
-      this.store.audit('web-check.' + run.status, '浏览器走查 ' + run.id + ' · ' + run.sha, { employeeId });
+      this.store.audit('web-check.' + run.status, '产品走查 ' + run.id + ' · ' + run.sha, { employeeId });
     }
   }
 }

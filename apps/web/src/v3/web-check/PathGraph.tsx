@@ -56,8 +56,8 @@ export function PathGraph({ project, items, active, tree, selectable, selection,
         onChange={e => onSelect(e.target.checked ? [...selection, item.id] : selection.filter(id => id !== item.id))}/>}
       <button onClick={() => onFocus(item.id)} aria-pressed={item.id === active?.id}>
         <strong title={item.title}>{item.title}</strong>
-        <small><span className="wc-legend" data-state={item.status}>{states[item.status]}</span>
-          {item.route ? ' · ' + item.route.actions.length + ' 步' : item.restricted ? ' · 未操作' : ' · ' + item.frames.length + ' 张实拍'}
+        <small><span className="wc-legend" data-state={item.status}>{item.frames[0]?.http && item.status === 'captured' ? '已实测' : states[item.status]}</span>
+          {item.frames[0]?.http ? ' · ' + (item.route ? item.route.actions.length + ' 次请求' : '接口声明') : item.route ? ' · ' + item.route.actions.length + ' 步' : item.restricted ? ' · 未操作' : ' · ' + item.frames.length + ' 张实拍'}
           {!tree && ' · ' + item.area}</small>
         <WorkspaceIcon name="chevron" size={14}/>
       </button>
@@ -77,10 +77,14 @@ export function PathGraph({ project, items, active, tree, selectable, selection,
         const nodes = items.filter(r => r.area === name);
         const selected = nodes.find(r => r.id === active?.id);
         const illustration = [selected, ...nodes].find(r => r && !r.restricted && (r.frames.length > 1 || r.id === 'entry'));
-        const image = illustration?.frames.at(-1)?.image;
+        const shot = illustration?.frames.at(-1);
+        const http = shot?.http;
         return <div className="wc-branch" key={name}>
           <button className="wc-root" data-active={!!selected} onClick={() => onFocus(nodes[0]!.id)} aria-label={'查看功能区 ' + name}>
-            {image ? <div className="wc-thumb"><Shot project={project.id} address={image} label={name + '实拍'}/></div> :
+            {http ? <div className="wc-thumb wc-endpoint"><b>{http.method}</b>
+              <code>{http.path.split('/').filter(Boolean).at(-1)}</code>
+              <small>HTTP {http.status}{http.code !== undefined && ' · 业务码 ' + http.code}</small></div> :
+              shot?.image ? <div className="wc-thumb"><Shot project={project.id} address={shot.image} label={name + '实拍'}/></div> :
               <div className="wc-placeholder"><WorkspaceIcon name={nodes[0]?.restricted ? 'shield' : 'panel'} size={23}/></div>}
             <span><WorkspaceIcon name={nodes[0]?.restricted ? 'shield' : 'folder'} size={15}/>
               <strong title={name}>{name}</strong><small>{nodes.length}</small></span>

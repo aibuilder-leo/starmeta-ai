@@ -37,6 +37,7 @@ const publicFiles = new Set([
   'deploy/helm/permit-renewer/Chart.yaml', 'deploy/helm/permit-renewer/values.yaml',
   'deploy/helm/permit-renewer/templates/renewer.yaml',
   'deploy/web-check/Dockerfile', 'deploy/web-check/preview.mjs', 'deploy/web-check/browser.mjs',
+  'deploy/web-check/api.mjs', 'deploy/web-check/asgi.py', 'deploy/web-check/runtime.mjs',
   'deploy/sandbox/Dockerfile', 'deploy/sandbox/workspace-tool.mjs', 'deploy/github-public-connector.mjs',
   'scripts/dev.mjs', 'scripts/check-public-source.mjs', 'scripts/check-public-source.test.mjs',
   // Retain previous DSH patch paths for history checks.

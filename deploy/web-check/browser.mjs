@@ -5,10 +5,11 @@ import { inflateRawSync } from 'node:zlib';
 import { setTimeout as delay } from 'node:timers/promises';
 
 let plan;
+let launchToken;
 const origin = 'http://127.0.0.1:5173';
 
-const sensitive = /password|api.?key|secret|access.?token|authorization|bearer\s|private.?key|cookie|密码|令牌|密钥|验证码|凭证|手机号|邮箱|[\w.-]+@[\w.-]+\.\w+/i;
-const risk = /删除|移除|重命名|改名|发送|提交|购买|支付|充值|保存|部署|发布|合并|确认|执行|派发|授权|注册|登录|登出|退出|邀请|上传|下载|清[空除]|同步|绑定|重置|注销|启用|停用|审批|通过申请|归档|撤销|新建群组|接入项目|新建项目|创建项目|分享|反馈|保存|重试|更改权限|移出|允许检出|外发|终止|导出|打印|订阅|新建|新增|立即开通|创建|下单|运行任务|更新配置|加入|开启|终止|通知|更改|退出|\b(new|rename|export|print|record|generate|void|create|add\s+\w+|unsubscribe|subscribe|join|launch|enable|disable|start job|connect|execute|terminate|delete|remove|destroy|clear|submit|send|publish|buy|pay|order|checkout|save|install|deploy|merge|upload|download|login|logout|register|invite|sync|confirm|sign in|sign out|share|archive|reset|approve|purchase)\b/i;
+const sensitive = /[?&]token=|password|api.?key|secret|access.?token|authorization|bearer\s|private.?key|cookie|密码|令牌|密钥|验证码|凭证|手机号|邮箱|[\w.-]+@[\w.-]+\.\w+/i;
+const risk = /(?:取消)?固定|添加工作区|添加文件|删除|移除|重命名|改名|发送|提交|购买|支付|充值|保存|部署|发布|合并|确认|执行|派发|授权|注册|登录|登出|退出|邀请|上传|下载|清[空除]|同步|绑定|重置|注销|启用|停用|审批|通过申请|归档|撤销|新建群组|接入项目|新建项目|创建项目|分享|反馈|保存|重试|更改权限|移出|允许检出|外发|终止|导出|打印|订阅|新建|新增|立即开通|创建|下单|运行任务|更新配置|加入|开启|终止|通知|更改|退出|\b(new|rename|export|print|record|generate|void|create|add\s+\w+|unsubscribe|subscribe|join|launch|enable|disable|start job|connect|execute|terminate|delete|remove|destroy|clear|submit|send|publish|buy|pay|order|checkout|save|install|deploy|merge|upload|download|login|logout|register|invite|sync|confirm|sign in|sign out|share|archive|reset|approve|purchase)\b/i;
 const text = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 const safe = s => sensitive.test(s) ? '[隐藏]' : s.slice(0, 240);
 const isUnsafe = el => el.evaluate(node => ({
@@ -148,7 +149,11 @@ export async function inventory(page) {
   const items = await page.locator('button:visible, a[href]:visible, input:visible, textarea:visible, select:visible, output:visible, [role]:visible, [contenteditable="true"]:visible').all();
   const controls = [];
   for (const el of items.slice(0, 180)) {
-    const row = (await el.ariaSnapshot({ timeout: 1200 })).split('\n')[0].replace(/^- /, '');
+    // Rerenders can detach a previously visible item. A detached item has
+    // no usable name and cannot invalidate the rest of the page.
+    const snapshot = await el.ariaSnapshot({ timeout: 850 }).catch(() => '');
+    if (!snapshot) continue;
+    const row = snapshot.split('\n')[0].replace(/^- /, '');
     const scalar = row.startsWith("'") ? row.slice(1).replaceAll("''", "'") : row;
     const match = /^(\w+)(?: ("(?:\\.|[^"])*"))?/.exec(scalar);
     if (!match || !roles.test(match[1])) continue;
@@ -230,6 +235,49 @@ async function frame(page, action, state) {
   return { action, state, at: new Date().toISOString(), image: image.toString('base64'), observations: [] };
 }
 
+// Only the offline DSH runtime uses RPC for reads and for bootstrapping its
+// disposable empty profile. A Web project never gets a POST or socket grant.
+export function localRpc(path, payload) {
+  // The empty host profile asks whether references are configured at startup.
+  // No credential value, provider data or write methods are needed.
+  if (path === '/api/credentials/describe') return true;
+  if (!/^\/[\w-]+\/(?:[\w-]+\/){0,4}[\w-]+$/.test(path) ||
+      /\/(?:auth|token|secrets?|password|billing|admin|credentials?|permissions?)\//i.test(path)) return false;
+  const verb = path.split('/').at(-1);
+  if (path.endsWith('/server/action')) {
+    if (payload?.payload?.action && payload?.action && payload.payload.action !== payload.action) return false;
+    const action = payload?.payload?.action ?? payload?.action;
+    return ['settings/get', 'models/credential-status', 'models/sync-credential'].includes(action);
+  }
+  return /^(?:list(?:[A-Z]\w*)?|[a-z]+-list|overview|describe|status|inventory|catalog|get|inspect|discoverModels|cloud-session-native-target)$/.test(verb) ||
+    ['/api/dynamicCordisRunner/syncInspectManifest', '/api/deviceHub/reportRecognition',
+      '/api/deviceHub/reportBrowserDetails', '/api/workspace/initializeDefault'].includes(path);
+}
+async function bootHost() {
+  for (let n = 0; n < 240; n++) {
+    const response = await fetch('http://127.0.0.1:5174/launch', { redirect: 'error', signal: AbortSignal.timeout(1000) }).catch(() => undefined);
+    if (!response) { await delay(500); continue; }
+    if (!response.ok || Number(response.headers.get('content-length')) > 256) break;
+    const token = await response.text();
+    if (/^[\w-]{16,256}$/.test(token)) return token;
+    break;
+  }
+  throw Error('preview');
+}
+
+async function readyHost(page) {
+  const later = page.getByRole('button', { name: /^(?:稍后设置|Set up later|Maybe later)$/i });
+  await page.locator('button:visible').first().waitFor({ timeout: 15000 }).catch(() => {});
+  await delay(900);
+  if (await later.count() === 1 && await later.isVisible() && !await deniedControl(later, await later.innerText())) {
+    await later.click();
+    await delay(550);
+  }
+  if (!await page.locator('button:visible').count() ||
+      /Failed to load plugins|web boot:.*did not activate|加载插件失败/i.test(await page.locator('body').innerText()))
+    throw Error('preview');
+}
+
 // A dev server can serve the shell before its API is listening. Only retry
 // the initial GET navigation, never a user action or a denied request.
 export async function openPreview(browser, entry, dev, base = origin) {
@@ -238,11 +286,22 @@ export async function openPreview(browser, entry, dev, base = origin) {
   const stats = { denied: 0, noAccess: false, unstable: false, retries: 0 };
   await context.route('**/*', route => {
     const req = route.request();
-    if (!['GET', 'HEAD'].includes(req.method())) { stats.denied++; return route.abort(); }
-    if (new URL(req.url()).origin !== base) return route.abort();
+    const url = new URL(req.url());
+    if (!['GET', 'HEAD'].includes(req.method())) {
+      let allowed = false;
+      if (launchToken && req.method() === 'POST' && url.origin === origin && !url.search &&
+          req.postDataBuffer()?.length <= 65536) {
+        try { allowed = localRpc(url.pathname, req.postDataJSON()); } catch { /* malformed RPC */ }
+      }
+      if (!allowed) { stats.denied++; return route.abort(); }
+    }
+    if (url.origin !== base) return route.abort();
     return route.continue();
   });
-  await context.routeWebSocket('**/*', () => {});
+  await context.routeWebSocket('**/*', ws => {
+    const url = new URL(ws.url());
+    if (launchToken && url.origin === 'ws://127.0.0.1:5173' && url.pathname === '/api/remote.mux') ws.connectToServer();
+  });
   const needed = req => ['document', 'fetch', 'xhr', 'script'].includes(req.resourceType()) &&
     req.method() === 'GET' && new URL(req.url()).origin === base;
   context.on('response', response => {
@@ -258,8 +317,9 @@ export async function openPreview(browser, entry, dev, base = origin) {
   try {
     for (;;) {
       stats.unstable = false;
-      await page.goto(base + entry, { waitUntil: 'domcontentloaded', timeout: 20000 });
-      if (!stats.unstable)
+      await page.goto(launchToken ? origin + '/?token=' + launchToken : base + entry, { waitUntil: 'domcontentloaded', timeout: 20000 });
+      if (launchToken) await readyHost(page);
+      else if (!stats.unstable)
         await page.locator('button:visible, a[href]:visible, textarea:visible, input:visible, select:visible, [role=button]:visible, ' + listTabs)
           .first().waitFor({ timeout: 5200 }).catch(() => {});
       await delay(700);
@@ -305,7 +365,7 @@ async function navigation(page, controls) {
     if (nav.current) continue;
     const score = c.section || c.role === 'tab' ? 6 : nav.primary ? 5 : c.disclosure || c.role === 'link' ? 4 :
       nav.header || nav.panel ? 3 : /查看|搜索|列表|筛选|详情|设置|菜单|帮助|\b(view|search|browse|show|filter|menu|help|details|settings)\b/i.test(c.name) ? 2 : 0;
-    if (score) candidates.push({ c, score });
+    if (score || launchToken && c.role === 'button') candidates.push({ c, score });
   }
   return candidates.sort((a, b) => b.score - a.score).slice(0, 10).map(item => item.c);
 }
@@ -328,7 +388,7 @@ async function openBranch(browser, entry, dev, base, c) {
         c.section && (await sectionFor(el))?.id !== c.section.id) throw Error('restricted');
     const original = new Set(await contentLines(page));
     await el.click();
-    await delay(600);
+    await delay(launchToken ? 1000 : 600);
     if (!await clean() || c.section && (await sectionAt(page, c.section)) !== c.section.title) throw Error('unavailable');
     return { ...opened, original, clean };
   } catch (e) {
@@ -379,7 +439,7 @@ export async function explore(browser, entry, dev, controls, candidates, base = 
       const { page, original, clean } = opened;
       const labels = [...new Set((await contentLines(page)).filter(s => !original.has(s)))].slice(0, 14);
       const headings = (await page.getByRole('heading').allInnerTexts()).map(text);
-      const children = c.section ? [] : (await inventory(page)).filter(child => !controls.some(
+      const children = c.section ? [] : (await inventory(page).catch(() => [])).filter(child => !controls.some(
         old => !old.after && sameControl(old, child))).slice(0, 24);
       if (!c.section && !labels.length && children.every(child => child.blocked)) continue;
       const title = c.section?.title ?? headings.find(h => cleanLine(h) && !original.has(h) &&
@@ -457,7 +517,29 @@ export async function resolveToggle(page, target, controls) {
 // Only compare an unambiguous, visible result count. A changed total, a
 // blank list or an unrelated empty-state message is not proof of filtering.
 const countLine = /^(?:showing|displaying|显示|已显示|正在显示)\s*(\d{1,9})\s*(?:of|\/|，?共)\s*(\d{1,9})\s*([\p{L} ]{0,36})[.。]?$/iu;
-export async function resultCounter(page) {
+// A local count such as "4 items" has no denominator. Bind it to the
+// search box's own toolbar. The numeric element may remount while searching.
+async function adjacentCount(field) {
+  return field.evaluate(input => {
+    const box = input.parentElement;
+    if (!input.isConnected || !box || box.children.length > 18 ||
+        box.querySelectorAll('input,textarea,[role=searchbox]').length !== 1) return;
+    const matches = Array.from(box.children).flatMap(node => {
+      if (node === input || !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+        node.matches('a, button, [role=button], input, select') || node.querySelector('button,a,input')) return [];
+      const match = /^(\d{1,9})\s*(项|条|条结果|items?|results?)$/i.exec(node.innerText?.trim() ?? '');
+      return match ? [{ shown: Number(match[1]), unit: match[2].toLowerCase().replace(/s$/, '') }] : [];
+    });
+    return matches.length === 1 ? matches[0] : undefined;
+  });
+}
+
+export async function resultCounter(page, search) {
+  if (search) {
+    const field = await search.elementHandle({ timeout: 700 });
+    const local = await adjacentCount(field);
+    if (local) return { field, ...local };
+  }
   const matches = await page.getByText(countLine).all();
   if (matches.length > 12) return;
   let count;
@@ -474,6 +556,10 @@ export async function resultCounter(page) {
 }
 
 async function currentTotal(page, before) {
+  if (before.field) {
+    const local = await adjacentCount(before.field);
+    return local?.unit === before.unit ? local.shown : undefined;
+  }
   const after = await resultCounter(page);
   if (after) {
     if (before.total === after.total && before.unit === after.unit &&
@@ -492,7 +578,7 @@ export async function compareResults(page, before, expected, middle) {
     return { check: '结果数', expected, actual: '未找到', ok: false };
   }
   const steps = restore ? [before.shown, middle, shown] : [before.shown, shown];
-  const actual = steps.map(n => n + '/' + before.total).join(' → ');
+  const actual = steps.map(n => before.field ? n + ' 项' : n + '/' + before.total).join(' → ');
   const narrowed = steps[1] > 0 && steps[1] < before.shown;
   const ok = expected === '无匹配项' ? shown === 0 : restore ? narrowed && shown === before.shown :
     expected === '减少且非空' && narrowed;
@@ -534,9 +620,7 @@ async function walk(browser, path) {
     if (stats.unstable) { note = '页面或依赖服务未就绪'; throw Error('startup'); }
     const compare = path.expect.some(([, rule]) => rule === 'results');
     const restore = path.expect.some(([, rule, value]) => rule === 'results' && value === '恢复初始数量');
-    let middle;
-    const before = compare ? await resultCounter(page) : undefined;
-    if (compare && !before?.shown) { note = '无法唯一核对筛选前的结果数量'; throw Error('no_count'); }
+    let middle, before;
     if (path.expect.every(([, op]) => ['visible', 'text', 'absent', 'content', 'section'].includes(op)) &&
         (await Promise.all(path.expect.map(e => observe(page, e)))).every(o => o.ok)) {
       note = '执行前已满足全部页面预期，缺少有效变化'; throw Error('no_change');
@@ -548,6 +632,12 @@ async function walk(browser, path) {
           await deniedControl(el, target.name) || target.disclosure && await disclosureTitle(el) !== target.name) {
         note = '入口受限或已变化，需重新建图'; break;
       }
+      // Navigate before taking the baseline and pin it just before the
+      // first filter. A count on the landing page belongs to another view.
+      if (compare && !before && (op === 'fill' || op === 'select' || ['checkbox', 'radio'].includes(target.role))) {
+        before = await resultCounter(page, op === 'fill' && target.role === 'searchbox' ? el : undefined);
+        if (!before?.shown) { note = '无法唯一核对筛选前的结果数量'; break; }
+      }
       if (target.section) {
         if (op !== 'click' || !await activateSection(el, target)) { note = '定位链接已变化，请重新建图'; break; }
       } else if (op === 'click') await el.click();
@@ -555,7 +645,7 @@ async function walk(browser, path) {
       else if (op === 'select') await el.selectOption({ label: value });
       else if (op === 'enter' && target.role === 'searchbox' && !await el.evaluate(node => !!node.form)) await el.press('Enter');
       else { note = '禁止提交表单'; break; }
-      await delay(target.section ? 650 : 360);
+      await delay(launchToken ? 900 : target.section ? 650 : 360);
       if (stats.denied || stats.noAccess || stats.unstable || await page.locator('input[type=password]:visible').count() ||
           context.pages().length !== 1 || new URL(page.url()).origin !== origin) {
         note = stats.denied ? '写请求已拦截' : '页面受限或未就绪'; break;
@@ -606,7 +696,8 @@ async function main() {
   if (!/^\/(?:#\/[a-z0-9_/?=&.-]{0,96})?$/i.test(plan.entry)) throw Error('entry');
   let browser;
   try {
-    for (let n = 0; n < 88; n++) {
+    if (plan.preview === 'dsh') launchToken = await bootHost();
+    for (let n = 0; !launchToken && n < 88; n++) {
       const res = await fetch(origin, { redirect: 'manual', signal: AbortSignal.timeout(1000) }).catch(() => undefined);
       if (res) {
         await res.body?.cancel();

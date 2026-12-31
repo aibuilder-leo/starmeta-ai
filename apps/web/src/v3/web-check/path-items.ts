@@ -32,8 +32,9 @@ export function coverage(map: WebMap, current: WebRun, history: WebRun[]) {
 }
 
 export function pathItems(survey: WebSurvey, run?: WebRun, map?: WebMap): Item[] {
-  const entry = { at: run?.passes.find(p => p.phase === 'discover')?.startedAt ?? map?.at ?? run?.startedAt ?? '',
-    action: '打开隔离预览', image: survey.entry, observations: [] };
+  const entry: WebFrame = { at: run?.passes.find(p => p.phase === 'discover')?.startedAt ?? map?.at ?? run?.startedAt ?? '',
+    ...(survey.http ? { action: '读取本次服务的接口声明', http: survey.http } :
+      { action: '打开隔离预览', image: survey.entry }), observations: [] };
   const walks = map && run?.mapRevision === map.revision ? run.passes.filter(p => p.phase !== 'preview').flatMap(p => p.walks) : [];
   const items: Item[] = [];
   const visited = new Set<string>();
@@ -61,6 +62,7 @@ export function pathItems(survey: WebSurvey, run?: WebRun, map?: WebMap): Item[]
         status: 'observed', frames: [entry, scene.frame, step.frame], scene });
     }
   }
+  if (survey.http && !items.length) items.push({ id: 'entry', area: '接口声明', title: '读取 OpenAPI', status: 'observed', frames: [entry] });
   if (!items.length) items.push({ id: 'entry', area: '网页入口', title: '打开首页', status: 'observed', frames: [entry] });
   const seen = new Set<string>();
   for (const restricted of survey.controls.filter(c => c.blocked)) {
