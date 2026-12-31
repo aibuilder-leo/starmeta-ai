@@ -37,6 +37,11 @@ describe('Web 项目走查', () => {
     expect(WebFrame.safeParse({ ...frame, http: { ...http, requested: { page: 1, pageSize: 20 } } }).success).toBe(false);
     for (const patch of [{ image: hash }, { http: undefined }, { http: { ...http, body: 'raw' } }])
       expect(WebFrame.safeParse({ ...frame, ...patch }).success).toBe(false);
+    expect(WebControl.safeParse({ ...control, api: { ...api, crossPage: true } }).success).toBe(false);
+    const page = { ...http, method: 'POST', path: '/api/ListNotes', requested: { page: 2, pageSize: 1 }, matchesSecond: true };
+    expect(WebFrame.safeParse({ ...frame, http: page }).success).toBe(true);
+    for (const requested of [{ page: 3, pageSize: 1 }, { page: 2, pageSize: 20 }, { page: 1, pageSize: 100 }])
+      expect(WebFrame.safeParse({ ...frame, http: { ...page, requested } }).success).toBe(false);
     const p = { title: '创建', goal: '返回相同标识', actions: [['c1', 'request', '']], expect: [['c1', 'http', '创建标识一致']] };
     expect(WebPath.parse(p)).toEqual(p);
     expect(WebPath.safeParse({ ...p, actions: [['c1', 'request', '{}']] }).success).toBe(false);

@@ -15,6 +15,14 @@ const props = (spec, verb) => {
   return ref ? spec.components?.schemas?.[ref] : raw;
 };
 
+// Only offer the additional read for plain numeric page parameters that
+// explicitly allow the narrow probe. Treat unfamiliar constraints as unsupported.
+function acceptsPage(schema, value) {
+  return schema?.type === 'integer' &&
+    Object.keys(schema).every(k => ['type', 'title', 'description', 'default', 'minimum', 'maximum', 'examples', 'example'].includes(k)) &&
+    (schema.minimum ?? 1) <= value && (schema.maximum ?? value) >= value;
+}
+
 // Recognize keyed CRUD contracts, paged collection actions and simple GETs.
 // The bodies, dependencies and assertions are fixed by the observed shape.
 export function discoverOperations(spec) {
@@ -41,8 +49,11 @@ export function discoverOperations(spec) {
         [get, del].some(s => s.required?.some(k => k !== id)) || list.required?.some(k => k !== parentId)) continue;
     const parent = parentId.slice(0, -2);
     parents.add(base + 'List' + parent + 's');
+    const crossPage = [1, 2].every(v => acceptsPage(list.properties.Page, v)) &&
+      [1, 20, 100].every(v => acceptsPage(list.properties.PageSize, v));
     for (const [i, kind] of ['create', 'get', 'list', 'delete'].entries())
-      resources.push({ kind, path: paths[i], method: 'POST', resource, parent });
+      resources.push({ kind, path: paths[i], method: 'POST', resource, parent,
+        ...(kind === 'list' && crossPage ? { crossPage: true } : {}) });
     if (resources.length >= 12) break;
   }
   for (const path of eligible) {
@@ -100,7 +111,12 @@ async function request(op, headers, body) {
     bytes, digest, fields, code: json?.Code === undefined ? undefined : number(json.Code) ?? 'other' } };
 }
 
-const matches = (a, b) => ['method', 'path', 'kind', 'resource', 'parent'].every(k => a[k] === b[k]);
+function pageFacts(data, key, { Page: page, PageSize: pageSize }) {
+  return { requested: { page, pageSize }, page: number(data?.Page), pageSize: number(data?.PageSize),
+    count: Array.isArray(data?.[key]) ? data[key].length : undefined, total: number(data?.Total) };
+}
+
+const matches = (a, b) => ['method', 'path', 'kind', 'resource', 'parent', 'crossPage'].every(k => a[k] === b[k]);
 export function resolveCalls(path, controls, available) {
   const ops = path.actions.map(([key, action, value]) => {
     const c = controls.find(item => item.key === key && !item.blocked && item.role === 'operation');
@@ -141,13 +157,9 @@ async function exercise(spec, path, controls, operations) {
     const { data, receipt } = await request(op, headers, input);
     if (kind === 'get' || kind === 'create') receipt.sameId = data?.[resource]?.[reference] === id;
     if (kind === 'list' || kind === 'page') {
-      receipt.requested = { page: input.Page, pageSize: input.PageSize };
-      const rows = data?.[kind === 'list' ? resource + 's' : op.path.split('/').at(-1).slice(4)];
-      if (Array.isArray(rows)) receipt.count = rows.length;
-      if (kind === 'list') receipt.sameId = Array.isArray(rows) && rows.some(r => r?.[reference] === id);
-      receipt.total = number(data?.Total);
-      receipt.page = number(data?.Page);
-      receipt.pageSize = number(data?.PageSize);
+      const key = kind === 'list' ? resource + 's' : op.path.split('/').at(-1).slice(4);
+      Object.assign(receipt, pageFacts(data, key, input));
+      if (kind === 'list') receipt.sameId = Array.isArray(data?.[key]) && data[key].some(r => r?.[reference] === id);
     }
     if (kind === 'read' && (method === 'POST' || Array.isArray(data))) {
       const collection = Array.isArray(data) ? data : Object.values(data ?? {}).find(Array.isArray);
@@ -157,6 +169,20 @@ async function exercise(spec, path, controls, operations) {
     if (typeof data?.RuntimeSync === 'string') receipt.sync =
       /^(pending|skipped|synced|absent)\b/.exec(data.RuntimeSync.replaceAll('_', ' '))?.[1] ?? 'other';
     traces.push({ at: new Date().toISOString(), http: receipt });
+    // No new writes. The original walk and its variant have each just made
+    // a distinct record in this disposable database. Use the existing list
+    // as the reference and never return raw identifiers to the controller.
+    if (path.variant && op.crossPage && kind === 'list' && receipt.status >= 200 && receipt.status < 300 && receipt.code === 0) {
+      const query = { ...input, Page: 2, PageSize: 1 };
+      const second = await request(op, headers, query);
+      const key = resource + 's';
+      const records = data?.[key];
+      const expected = Array.isArray(records) && records[1]?.[reference];
+      const matchesSecond = typeof expected === 'string' && expected.length > 0 && expected !== records[0]?.[reference] &&
+        Array.isArray(second.data?.[key]) && second.data[key][0]?.[reference] === expected;
+      traces.push({ at: new Date().toISOString(),
+        http: { ...second.receipt, ...pageFacts(second.data, key, query), matchesSecond } });
+    }
     if (kind === 'create' && (!receipt.sameId || receipt.status !== 200 || receipt.code !== 0)) break;
   }
   return traces;

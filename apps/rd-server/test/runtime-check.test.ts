@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { type ApiOperation, type WebRoute } from '@starmeta-ai/contracts/rd';
 import { gitOk } from '../src/git';
 import { exportBundle } from '../src/runners/bundle';
-import { apiResults, mapApiPaths } from '../src/web-check/api';
+import { apiResults, failedRequest, mapApiPaths } from '../src/web-check/api';
 import { allowedPath, develop, type Ask } from '../src/web-check/model';
 import { hash, now, WebSource } from '../src/web-check/source';
 import { variation } from '../src/web-check/loop';
@@ -104,9 +104,15 @@ const at = now();
 const base = { at, http: { path: '/openapi.json', method: 'GET', status: 200, digest: hash('schema'), fields: [], operations: 11, bytes: 400, elapsedMs: 17 } };
 const entry = (path: string, facts: object) => ({ at, http: { path: '/v1/' + path, method: 'POST', status: 200,
   digest: hash(path), fields: ['Data'], code: 0, bytes: 42, elapsedMs: 5, ...facts } });
-async function prepare() {
+function pagedNotes(minimum = 1) {
+  const spec = structuredClone(contract);
+  const body = spec.paths['/v1/ListNotes'].post.requestBody.content['application/json'].schema;
+  Object.assign(body.properties, { Page: { type: 'integer', minimum: 1 }, PageSize: { type: 'integer', minimum, maximum: 100 } });
+  return spec;
+}
+async function prepare(spec = contract) {
   const { discoverOperations, resolveCalls } = await import(new URL('../../../deploy/web-check/api.mjs', import.meta.url).href);
-  const operations: ApiOperation[] = discoverOperations(contract);
+  const operations: ApiOperation[] = discoverOperations(spec);
   const { controls } = apiResults({ operations, entry: base, traces: [] }, [], []);
   const ask: Ask = async (_, __, ___, validator) => validator.parse({ summary: '从测试核对约定', routes: [
     { index: 2, area: '笔记', title: '分页', goal: '能列出新建的笔记' },
@@ -156,6 +162,41 @@ describe('isolated API verification', () => {
     expect(result({}, true)).toBe('fail');
     expect(result({ pageSize: 20 }, true)).toBe('pass');
     expect(() => result({ requested: { page: 1, pageSize: 100 } }, true)).toThrow('分页输入');
+  });
+
+  it('checks the second identifier and total even when both first-page sizes pass', async () => {
+    const { controls, list, replay } = await prepare(pagedNotes());
+    const create = entry('CreateNote', { sameId: true });
+    const first = entry('ListNotes', { sameId: true, page: 1, pageSize: 20, count: 2, total: 2,
+      requested: { page: 1, pageSize: 20 } });
+    const second = (facts: object) => entry('ListNotes', { page: 2, pageSize: 1, count: 1, total: 2,
+      requested: { page: 2, pageSize: 1 }, matchesSecond: true, ...facts });
+    const verify = (facts: object) => replay(list, [create, first, second(facts)], true);
+    expect(verify({}).outcome).toBe('pass');
+    for (const bad of [{ count: 0 }, { count: 2 }, { page: 1 }, { pageSize: 20 }, { total: 3 }, { matchesSecond: false }])
+      expect(verify(bad).outcome).toBe('fail');
+    const failure = verify({ count: 0, matchesSecond: false });
+    const request = failedRequest(list, failure, controls);
+    expect(request).toMatchObject({ path: '/v1/ListNotes', response: { count: 0, matchesSecond: false } });
+    expect(request?.contract).toContain('第二条');
+    expect(request?.response).not.toHaveProperty('requested');
+    expect(replay(list, [create, first], true).outcome).toBe('blocked');
+    expect(verify({ status: 403 }).outcome).toBe('blocked');
+    expect(() => verify({ requested: { page: 1, pageSize: 20 } })).toThrow('跨页');
+    expect(() => verify({ matchesSecond: undefined })).toThrow();
+  });
+
+  it('pins the extra read to compatible, approved resource lists and only runs it on variants', async () => {
+    const { controls, list, replay, resolveCalls } = await prepare(pagedNotes());
+    const narrower = await prepare(pagedNotes(10));
+    const create = entry('CreateNote', { sameId: true });
+    const first = entry('ListNotes', { sameId: true, page: 1, pageSize: 100, count: 1, total: 1,
+      requested: { page: 1, pageSize: 100 } });
+    expect(replay(list, [create, first]).outcome).toBe('pass');
+    expect(() => replay(list, [create, first, first])).toThrow('未确认');
+    expect(narrower.operations.some(op => op.crossPage)).toBe(false);
+    expect(() => resolveCalls(list, controls, narrower.operations)).toThrow('changed');
+    expect(() => narrower.replay(list, [create, first, first], true)).toThrow('未确认');
   });
 
   it('exposes the mismatched response shape, scopes repairs to one handler and protects unrelated routes', async () => {

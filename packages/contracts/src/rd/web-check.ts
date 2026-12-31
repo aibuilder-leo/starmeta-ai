@@ -22,8 +22,9 @@ const endpoint = z.string().max(150).regex(/^\/(?:[A-Za-z0-9_-]+\/){0,7}[A-Za-z0
 const verb = z.enum(['GET', 'POST']);
 export const ApiOperation = z.strictObject({
   method: verb, path: endpoint, kind: z.enum(['read', 'page', 'create', 'get', 'list', 'delete']),
-  resource: segment.optional(), parent: segment.optional(),
-}).refine(op => op.kind === 'read' || op.method === 'POST' && (
+  resource: segment.optional(), parent: segment.optional(), crossPage: z.literal(true).optional(),
+}).refine(op => !op.crossPage || op.kind === 'list', '跨页复查只适用于已登记的资源列表')
+  .refine(op => op.kind === 'read' || op.method === 'POST' && (
   op.kind === 'page' ? /\/List[A-Z][A-Za-z0-9_]*$/.test(op.path) :
     !!op.resource && !!op.parent && op.path.endsWith('/' + op.kind[0]!.toUpperCase() + op.kind.slice(1) + op.resource + (op.kind === 'list' ? 's' : ''))
 ), '操作必须来自隔离服务声明的资源接口');
@@ -41,13 +42,18 @@ export const HttpReceipt = z.strictObject({
   coverage: z.strictObject({
     selected: z.int().nonnegative(), restricted: z.int().nonnegative(), inputs: z.int().nonnegative(), other: z.int().nonnegative(),
   }).optional(),
-  requested: z.strictObject({ page: z.literal(1), pageSize: z.union([z.literal(20), z.literal(100)]) }).optional(),
+  requested: z.union([
+    z.strictObject({ page: z.literal(1), pageSize: z.union([z.literal(20), z.literal(100)]) }),
+    z.strictObject({ page: z.literal(2), pageSize: z.literal(1) }),
+  ]).optional(),
+  matchesSecond: z.boolean().optional(),
   sameId: z.boolean().optional(),
   count: z.int().nonnegative().optional(), total: z.int().optional(),
   page: z.int().optional(), pageSize: z.int().optional(), deleted: z.boolean().optional(),
   sync: z.enum(['pending', 'skipped', 'synced', 'absent', 'other']).optional(),
 }).refine(r => !r.coverage || r.method === 'GET' && r.path === '/openapi.json' &&
   Object.values(r.coverage).reduce((n, count) => n + count, 0) === r.operations, '范围计数必须来自本次服务声明')
+  .refine(r => r.matchesSecond === undefined || r.requested?.page === 2, '仅在跨页复查时记录第二条标识的比对结果')
   .refine(r => !r.requested || r.method === 'POST' && /\/List[A-Z]/.test(r.path), '只记录固定的分页输入');
 export type HttpReceipt = z.infer<typeof HttpReceipt>;
 export const WebControl = z.strictObject({

@@ -30,11 +30,18 @@ const programs = (controls: WebControl[]) => {
 export const allowedApiPath = (path: Program, controls: WebControl[]) => programs(controls).some(p =>
   JSON.stringify(p.actions) === JSON.stringify(path.actions) && JSON.stringify(p.expect) === JSON.stringify(path.expect));
 
+const secondPage = '第二页仅返回原列表的第二条记录，且总数不变';
+function expectations(route: WebRoute, controls: WebControl[], variant: boolean) {
+  const last = route.expect.at(-1);
+  if (!variant || !last || !controls.find(c => c.key === last[0])?.api?.crossPage) return route.expect;
+  return [...route.expect, [last[0], 'http', secondPage] as const];
+}
+
 // Give the developer the contract and the redacted response shape of one
 // failing request. No generated identifiers, hidden inputs or other handlers.
 export function failedRequest(route: WebRoute, issue: WebWalk, controls: WebControl[]) {
   const index = issue.frames.at(-1)?.observations.findIndex(o => !o.ok) ?? -1;
-  const step = route.expect[index];
+  const step = expectations(route, controls, issue.variant)[index];
   if (step?.[1] !== 'http') return;
   const op = controls.find(c => c.key === step[0])?.api;
   const reply = issue.frames[index + 1]?.http;
@@ -45,10 +52,11 @@ export function failedRequest(route: WebRoute, issue: WebWalk, controls: WebCont
     contract += '，Data.' + resource + '.' + resource + 'Id 应与创建时的标识一致';
   if (kind === 'list' || kind === 'page') {
     contract += '，Data.Page 和 Data.PageSize 分别与请求的 Page 和 PageSize 一致';
-    if (kind === 'list') contract += '，Data.' + resource + 's 中应包含刚创建的标识';
+    if (step[2] === secondPage) contract += '。在相同筛选和排序下，第二页的唯一记录须对应原列表第二条，且总数不变';
+    else if (kind === 'list') contract += '，Data.' + resource + 's 中应包含刚创建的标识';
   }
-  const { status, code, fields, page, pageSize, count, total, sameId, deleted, sync } = reply;
-  return { method, path, contract, response: { status, code, fields, page, pageSize, count, total, sameId, deleted, sync } };
+  const { status, code, fields, page, pageSize, count, total, sameId, deleted, sync, matchesSecond } = reply;
+  return { method, path, contract, response: { status, code, fields, page, pageSize, count, total, sameId, deleted, sync, matchesSecond } };
 }
 
 // Only offer the body of an unambiguous, directly decorated function. If
@@ -93,17 +101,23 @@ export async function mapApiPaths(ask: Ask, controls: WebControl[], titles: stri
 const trace = z.strictObject({ at: z.iso.datetime(), http: HttpReceipt });
 const records = z.strictObject({ entry: trace, operations: z.array(ApiOperation).max(32), traces: z.array(z.array(trace).min(1).max(3)).max(20) });
 const same = (a: ApiOperation, b: ApiOperation) => a.method === b.method && a.path === b.path &&
-  a.kind === b.kind && a.parent === b.parent && a.resource === b.resource;
+  a.kind === b.kind && a.parent === b.parent && a.resource === b.resource && a.crossPage === b.crossPage;
 
 // Compute verdicts here from wire facts. The application cannot supply a verdict
 // or substitute a new assertion, even when it changes its own OpenAPI document.
-function actual(r: HttpReceipt, check: string, variant: boolean) {
+function actual(r: HttpReceipt, check: string, variant: boolean, previous?: HttpReceipt) {
   const success = r.status >= 200 && r.status < 300 && (r.code === 0 || (r.method === 'GET' && r.code === undefined));
   const page = r.page === 1 && r.pageSize === (variant ? 20 : 100) && r.count !== undefined && r.count <= r.pageSize &&
     r.total !== undefined && r.total >= r.count;
   const status = 'HTTP ' + r.status + (r.code !== undefined ? ' · 业务码 ' + r.code : '');
   if (check === '已找不到记录') return (r.status === 404 || r.status === 200 && r.code === 404) && r.sameId === false ? check : status;
   if (!success) return status;
+  if (check === secondPage) {
+    if ((previous?.count ?? 0) < 2) return '原列表不足两条，无法核对第二条标识';
+    if (r.page !== 2 || r.pageSize !== 1 || r.count !== 1 || r.total !== previous?.total)
+      return '返回第 ' + r.page + ' 页 · 每页 ' + r.pageSize + ' 条 · 本页 ' + r.count + ' 条 · 总数 ' + r.total;
+    return r.matchesSecond ? check : '第二页的标识与原列表第二条不一致';
+  }
   if (check === '删除已生效') return r.deleted === true && r.sync !== 'pending' ? check : '未确认删除';
   if (check === '读取成功') return (r.count !== undefined || r.method === 'GET' && !!r.fields.length) ? check : '未返回有效集合或字段';
   if (check !== '分页契约一致' && !r.sameId) return '返回标识不匹配或未找到新记录';
@@ -125,28 +139,36 @@ export function apiResults(output: unknown, mapped: WebControl[], paths: (WebRou
     requireWeb(allowedApiPath(path, mapped), '无法核对本次接口走查的步骤和预期。');
     const observations: WebFrame['observations'] = [];
     const frames: WebFrame[] = [{ ...entry, observations: [], action: '读取本次服务的接口声明' }];
-    requireWeb(rows.length <= path.actions.length, '返回了未确认的接口请求。');
+    const expectedSteps = expectations(path, mapped, path.variant);
+    requireWeb(rows.length <= expectedSteps.length, '返回了未确认的接口请求。');
     for (const [index, row] of rows.entries()) {
-      const [key, , expected] = path.expect[index]!;
+      const [key, , expected] = expectedSteps[index]!;
       const op = mapped.find(c => c.key === key)?.api;
       const r = row.http;
       requireWeb(op && operations.some(current => same(op, current)) && r.method === op.method && r.path === op.path,
         '实际接口与确认的地图不一致。');
-      if (op.kind === 'list' || op.kind === 'page')
+      if (expected === secondPage)
+        requireWeb(r.requested?.page === 2 && r.requested.pageSize === 1 && r.matchesSecond !== undefined,
+          '跨页复查的请求或标识比对证据不完整。');
+      else if (op.kind === 'list' || op.kind === 'page')
         requireWeb(r.requested?.page === 1 && r.requested.pageSize === (path.variant ? 20 : 100),
           '实测请求与确认的分页输入不一致。');
-      const value = actual(r, expected, path.variant);
+      const value = actual(r, expected, path.variant, rows[index - 1]?.http);
       const check = op.path.split('/').filter(Boolean).at(-1)!;
       observations.push({ check, expected, actual: value, ok: value === expected });
       frames.push({ ...row, action: r.method + ' ' + r.path, observations: [], state: value });
     }
-    const incomplete = rows.length !== path.actions.length;
+    const last = rows.at(-1)!.http;
+    const missingPage = expectedSteps.length > rows.length && rows.length === path.actions.length &&
+      last.status >= 200 && last.status < 300 && last.code === 0;
+    const incomplete = rows.length < path.actions.length || missingPage;
     const restricted = rows.some(({ http }) => [401, 403, 429, 503].includes(http.status) ||
       [401, 403, 429].some(code => http.code === code));
     const outcome = restricted || incomplete ? 'blocked' : observations.every(o => o.ok) ? 'pass' : 'fail';
+    const note = restricted ? '隔离身份或依赖服务不可用，未判为代码缺陷。' :
+      missingPage ? '缺少第二页的独立回执。' : incomplete ? '测试记录创建未确认，已停止后续请求。' : '';
     frames.at(-1)!.observations = observations;
-    return WebWalk.parse({ id: randomUUID(), route: path.id, variant: path.variant, frames, outcome, denied: 0,
-      note: restricted ? '隔离身份或依赖服务不可用，未判为代码缺陷。' : incomplete ? '测试记录创建未确认，已停止后续请求。' : '' });
+    return WebWalk.parse({ id: randomUUID(), route: path.id, variant: path.variant, frames, outcome, denied: 0, note });
   });
   return { http: entry.http, controls, walks };
 }

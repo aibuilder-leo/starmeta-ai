@@ -96,7 +96,7 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
     const remaining = failures(verify);
     const retained = pending.some(before => {
       const after = remaining.find(w => w.route === before.route && w.variant === before.variant);
-      return !after || before.frames.at(-1)!.observations.some((o, i) => !o.ok && after.frames.at(-1)!.observations[i]!.ok);
+      return !after || before.frames.at(-1)!.observations.some((o, i) => !o.ok && after.frames.at(-1)!.observations[i]?.ok);
     });
     previous.push({ files: patch.files, retained });
     if (retained) {

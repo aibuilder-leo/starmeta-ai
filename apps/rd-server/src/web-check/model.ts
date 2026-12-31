@@ -238,7 +238,8 @@ export function judge(ask: Ask, paths: (WebRoute & { variant: boolean })[], walk
         inputs: path.actions.filter(([, op]) => op === 'fill').map(([, , value]) => value),
         actions: w.frames.map(f => f.action), receipts: w.frames.flatMap(f => f.http ?
           [{ status: f.http.status, code: f.http.code, result: f.state, requested: f.http.requested,
-            page: f.http.page, pageSize: f.http.pageSize, count: f.http.count, total: f.http.total, sameId: f.http.sameId }] : []),
+            page: f.http.page, pageSize: f.http.pageSize, count: f.http.count, total: f.http.total, sameId: f.http.sameId,
+            matchesSecond: f.http.matchesSecond }] : []),
         observations: w.frames.at(-1)?.observations };
     }),
   }, judgement);

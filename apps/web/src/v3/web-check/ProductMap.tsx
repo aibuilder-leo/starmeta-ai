@@ -257,6 +257,9 @@ export function ProductMap({ project }: { project: { id: string; name: string } 
             <label><input type="checkbox" checked={follow} onChange={e => track(e.target.checked)}/>
               检测到更新时只读复查所选路径，每 5 分钟检查一次，1 小时内最多 3 个新提交</label>
             <p>每次运行最多 30 分钟、18 次模型调用。新计划、退出登录或撤销授权将停止复查。</p>
+            {api && repair && map?.routes.some(r => selection.includes(r.id) &&
+              r.actions.some(([key]) => map.controls.find(c => c.key === key)?.api?.crossPage)) &&
+              <p>独立验收会对选中的资源列表追加一次第二页查询，每页一条，核对记录标识和总数。</p>}
             <p>修复后会在全新沙箱运行候选提交，独立验收只看操作证据和确认的预期。验收通过后仍需人工审查，不会自动合入或部署。</p>
           </>}
           <div className="wc-flex"><button onClick={() => open(undefined)}>取消</button>
