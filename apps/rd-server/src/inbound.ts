@@ -1,4 +1,5 @@
-import { EMPLOYEE_ACTIVE_LIMIT, ErrorCodes, RdError, isWeeklyBudgetExceeded, sha256, transitionTrigger, type InboundEnvelope } from '@starmeta-ai/contracts/rd';
+import { budgetSettings } from './work-budget';
+import { ErrorCodes, RdError, isWeeklyBudgetExceeded, sha256, transitionTrigger, type InboundEnvelope } from '@starmeta-ai/contracts/rd';
 import type { TriggerOutcome, TriggerRow } from './automation-store';
 import type { Store, TaskRow } from './store';
 
@@ -83,8 +84,9 @@ export function triggerSkipReason(host: { store: Store; killSwitch(): boolean },
   if (store.mustEmployee(trigger.employee_id).state !== 'ready') return 'skipped_employee_offline';
   if (store.automation.dailyCreated(trigger.id, now) >= trigger.daily_limit) return 'skipped_limit';
   if (store.automation.activeCount(trigger.id) >= trigger.max_concurrency) return 'skipped_concurrency';
-  if (store.automation.employeeActiveCount(trigger.employee_id) >= EMPLOYEE_ACTIVE_LIMIT) return 'skipped_employee_limit';
-  if (isWeeklyBudgetExceeded(store.automation.employeeWeeklyWallMs(trigger.employee_id, now))) return 'skipped_employee_limit';
+  const { limits } = budgetSettings(store, undefined);
+  if (store.automation.employeeActiveCount(trigger.employee_id) >= limits.maxConcurrentWorkItems) return 'skipped_employee_limit';
+  if (isWeeklyBudgetExceeded(store.automation.employeeWeeklyWallMs(trigger.employee_id, now), limits)) return 'skipped_employee_limit';
   if (trigger.mode === 'propose' && store.automation.openProposal(trigger.id, proposalReasonFingerprint(envelope))) return 'skipped_proposal_duplicate';
   return null;
 }

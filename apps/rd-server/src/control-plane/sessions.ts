@@ -19,7 +19,7 @@ import {
   chooseRunner, validateChildSessions, aggregateChildren, pathWithin, inferTaskKind, taskKindOf,
   parseMention, resolveAssignee, snapshotCapabilities, canStartReplacementExecution, budgetExceeded,
   deletionGateRules, deletionStats, nextBudgetLimit, sha256, RdError, SINGLE_NODE_TYPES,
-  inheritBudget, initialBudget, planHash, requestHash, runOpenFor, transitionTask,
+  inheritBudget, planHash, requestHash, runOpenFor, transitionTask,
   transitionTrigger, type TaskKind, type ProjectCommand, type AcceptanceCheck, type RuntimeBinding,
   type ReviewReport, type DeliveryKind, type CreateSessionBody, type GateRuleId,
   type SetSessionRunnerBody, type ChildSessionRequest, AnalysisReport,
@@ -76,6 +76,7 @@ import { canReadEmployeeProject, employeeProjectPermission, ensureEmployeeProjec
 import { prepareTaskSkills } from './private-skills';
 import { assertCurrentPrivateSkills } from './private-skill-sources';
 import * as authority from './authority';
+import { checkRetryBudget, newWorkBudget } from '../work-budget';
 import { capacityReason, hasRoom, projectSandboxLimit, verifyInProject } from './sandbox-budget';
 import type { ControlPlaneDeps } from './deps';
 import { errorSummary, log } from '../log';
@@ -546,7 +547,7 @@ export async function prepareP1Start(deps: ControlPlaneDeps, body: WorkRequest, 
   const workKind = linkedReview ? 'review' : body.cardSource && body.cardSource.stage !== 'build' ? 'analysis' : 'code';
   const { assignedBody, assignment } = await assignSession(deps, { ...body, workKind, taskKind: taskKindOf(workKind) }, body.projectId, body.cardSource, true);
   if (body.cardSource && assignedBody.employeeId !== body.employeeId) throw new RdError(ErrorCodes.assignment_invalid, '指定员工已无法接手');
-  const session = { assignment, runnerPref: 'local', ...(body.githubComment ? { sourceKind: 'inbound' as const, sourceRef: body.githubComment } : {}), ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, deferContextFreeze } };
+  const session = { assignment, runnerPref: 'local', ...(body.githubComment ? { sourceKind: 'inbound' as const, sourceRef: body.githubComment } : {}), ...(body.cardSource ? { cardSource: body.cardSource } : { teamMemberIds: body.memberEmployeeIds }), p1Start: { traceId: caller.traceId, ownerId: caller.subjectId, deferContextFreeze } };
   const prepared = await prepareSession(deps, assignedBody, session);
   const internalRequestId = 'p1:' + requestHash([body.projectId, caller.issuer, caller.subjectId, body.requestId]);
   return () => {
@@ -813,7 +814,7 @@ export function insertPreparedSession(deps: ControlPlaneDeps, body: shared.Inser
       base_sha: baseSha,
       branch: `starmate/${publicNumber}`,
       trace_id: session?.p1Start?.traceId ?? randomUUID(),
-      budget_json: JSON.stringify(session?.budget ? initialBudget({ maxWallMs: session.budget.maxWallMs, maxVerifyFails: session.budget.maxRetries, maxModelCostMilli: session.budget.maxModelCostMilli }) : initialBudget()),
+      budget_json: JSON.stringify(newWorkBudget(deps.store, employee.id, session?.p1Start?.ownerId, session?.budget, session?.parentTaskId)),
       workspace_path: null,
       home_path: null,
       task_kind: body.taskKind ?? 'coding', request_id: body.requestId, request_hash: requestHash(request),
@@ -1125,6 +1126,7 @@ export async function retry(deps: ControlPlaneDeps, ref: string, body: { expecte
     const task = deps.store.mustTaskByRef(ref);
     shared.assertVersion(task, body.expectedVersion);
     authority.assertCurrentTaskAuthorization(deps, task);
+    checkRetryBudget(deps.store, task, deps.state.p1Active);
     const retryNode = task.checkpoint === 'understand' ? 'understand' : task.checkpoint === 'verify' ? 'verify' : task.checkpoint === 'prepare' || !task.workspace_path ? 'prepare_workspace' : 'execute';
     const next = transitionTask(task.state, task.wait_reason, retryNode === 'understand' ? 'retry_understand' : retryNode === 'verify' ? 'retry_verify' : 'retry', task.autonomy_policy);
     const open = runOpenFor('retry');
@@ -1230,6 +1232,7 @@ export function applyP1Retry(deps: ControlPlaneDeps, task: TaskRow, previous: Ru
   }
   authority.assertCurrentTaskAuthorization(deps, task);
   authority.assertP1TaskEnvironment(deps, task);
+  checkRetryBudget(deps.store, task, deps.state.p1Active);
   const failure = JSON.parse(task.failure_json!) as { code: string };
   const source = sandboxes.failedP1Candidate(deps, task, previous.id);
   if (failure.code === 'verification_failed' && !source) throw new RdError(ErrorCodes.fenced, '未找到该运行的失败候选');
@@ -1310,6 +1313,7 @@ export async function autoRetryFailedP1(deps: ControlPlaneDeps, now = new Date()
       continue;
     }
     try {
+      checkRetryBudget(deps.store, task, deps.state.p1Active);
       // recoverSession preserves the checkpoint but deliberately does not charge a
       // manual retry. Charge automatic recovery here so the scheduler has a hard
       // three-attempt bound even when recovery is repeatedly fenced downstream.
@@ -1347,6 +1351,7 @@ export async function recoverSession(deps: ControlPlaneDeps, ref: string, body: 
     authority.assertCurrentTaskAuthorization(deps, task);
     if (deps.store.mustEmployee(task.employee_id).state !== 'ready') throw new RdError(ErrorCodes.not_ready, '员工当前不能继续任务');
     const target = body.runner ?? task.selected_runner ?? (task.runner_pref === 'cloud' ? 'cloud' : 'local');
+    checkRetryBudget(deps.store, task, deps.state.p1Active);
     if (target !== 'local' && hasDesktopMap(deps.store, task.id))
       throw new RdError(ErrorCodes.unauthorized_action, '桌面验收仅支持本地执行');
     const project = deps.store.mustProject(task.project_id);
@@ -1482,6 +1487,12 @@ export async function setKillSwitch(deps: ControlPlaneDeps, enabled: boolean, ke
     deps.store.audit('kill_switch', enabled ? '紧急停用' : '解除紧急停用', {});
     return { status: 200, body: { killSwitch: enabled } };
   });
+}
+
+function attemptTiming(task: TaskRow) {
+  const { maxWallMs, spentMs, attemptTimeoutMs } = shared.budgetOf(task);
+  return { deadlineAt: new Date(Date.now() + Math.max(1, maxWallMs - spentMs)).toISOString(),
+    ...(attemptTimeoutMs && { attemptTimeoutMs }) };
 }
 
 export async function drive(deps: ControlPlaneDeps, taskId: string, epoch: number): Promise<void> {
@@ -1804,7 +1815,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     epoch: task.lease_epoch,
     nodeType: 'understand',
     cwd: place.cwd, home: place.home,
-    deadlineAt: new Date(Date.now() + Math.max(1, shared.budgetOf(task).maxWallMs - shared.budgetOf(task).spentMs)).toISOString(),
+    ...attemptTiming(task),
     signal: deps.controllers.get(task.id)?.signal,
     meter: (input) => meterModelCost(deps, task.id, input.modelCostMilli),
     modelBudgetBlocked: () => deps.budgetAborts.get(task.id) === 'model_cost',
@@ -1897,7 +1908,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
     const configuration = await loadEmployeeConfiguration(binding.bundlePath);
     if (configuration.manifest.bundleHash !== binding.bundleHash) throw new RdError(ErrorCodes.unauthorized_action, '员工配置摘要不一致');
     const snapshot = runtimeSnapshot(deps, task, plan);
-    const budget = shared.budgetOf(task);
+    const budget = shared.budgetOf(deps.store.mustTask(task.id));
     const parent = task.parent_task_id ? deps.store.mustTask(task.parent_task_id) : undefined;
     const parentPlan = parent?.plan_version_id ? deps.store.getPlan(parent.plan_version_id) : undefined;
     const parentAuthorization = parentPlan?.authorization_json ? AuthorizationSnapshot.parse(JSON.parse(parentPlan.authorization_json)) : undefined;
@@ -1933,6 +1944,7 @@ async function runUnderstand(deps: ControlPlaneDeps, task: TaskRow): Promise<voi
       deps.store.event({ taskId: task.id, runId: run.id, type: 'plan.published', payload: { planId: plan.id, planHash: plan.plan_hash, summary: `计划分 ${draft.stages.length} 步，按 ${draft.acceptance.length} 项条件验收。`, riskyActions: extras.riskyActions, assumptions: extras.assumptions } });
       if (extras.children.length) {
         deps.store.convertToTree(task.id);
+        const budget = shared.budgetOf(deps.store.mustTask(task.id));
         const share = Math.max(1, Math.floor((budget.maxWallMs - budget.spentMs) / (extras.children.length + 1)));
         const cost = Math.floor((budget.maxModelCostMilli ?? 0) / (extras.children.length + 1));
         deps.store.systemPatch(task.id, { budget_json: JSON.stringify({ ...budget, maxWallMs: budget.spentMs + share, maxModelCostMilli: cost }) });
@@ -2048,7 +2060,7 @@ async function runExecute(deps: ControlPlaneDeps, task: TaskRow, nodeId: string)
     nodeType: 'execute',
     cwd: fresh.workspace_path,
     home: fresh.home_path,
-    deadlineAt: new Date(Date.now() + Math.max(1, shared.budgetOf(fresh).maxWallMs - shared.budgetOf(fresh).spentMs)).toISOString(),
+    ...attemptTiming(fresh),
     signal: deps.controllers.get(fresh.id)?.signal,
     meter: (input) => meterModelCost(deps, fresh.id, input.modelCostMilli),
     modelBudgetBlocked: () => deps.budgetAborts.get(fresh.id) === 'model_cost',

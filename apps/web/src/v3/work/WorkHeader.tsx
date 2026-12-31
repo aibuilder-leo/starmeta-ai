@@ -1,3 +1,4 @@
+import { TaskBudget } from '../settings/WorkBudget';
 import { markdownText } from '../Markdown';
 import { useState } from 'react';
 import { oidcMode } from '../../rd-transport';
@@ -75,6 +76,7 @@ export function WorkHeader({ session, readOnly, onOpenTeam, refresh, notify, han
         </div>
       </div>
       <div className="v3-work-actions">
+        {!readOnly && !handoff && <TaskBudget key={task.id} session={session} onSaved={refresh} className="v3-btn v3-btn-default" />}
         {!readOnly && !handoff && <WatchTask task={task} className="v3-btn v3-btn-default" />}
         {handoff ? <a className="v3-btn v3-btn-default" href={workLink}>返回工作详情</a> :
           (workHandoffs?.canDraft || Boolean(workHandoffs?.handoffs.length)) &&

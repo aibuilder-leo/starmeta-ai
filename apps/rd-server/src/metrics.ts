@@ -1,5 +1,6 @@
 import { ensureChangeRequestTable } from './change-request-store';
-import { DEFAULT_EMPLOYEE_BUDGET, METRICS_MIN_RATIO_SAMPLE, type MetricsQuery, type MetricsView } from '@starmeta-ai/contracts/rd';
+import { budgetSettings } from './work-budget';
+import { METRICS_MIN_RATIO_SAMPLE, type MetricsQuery, type MetricsView } from '@starmeta-ai/contracts/rd';
 import { queryFalsePassMetrics } from './p1/false-pass';
 import type { Store } from './store';
 
@@ -102,7 +103,7 @@ export function computeMetrics(store: Store, {
     averageReworkRounds: review.averageReworkRounds,
     noInterventionRate: review.accepted < METRICS_MIN_RATIO_SAMPLE ? null : review.unassisted / review.accepted,
     weeklyWallMs: showsWeeklyBudget ? store.automation.employeeWeeklyWallMs(employeeId, now) : null,
-    weeklyWallLimitMs: showsWeeklyBudget ? DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs : null,
+    weeklyWallLimitMs: showsWeeklyBudget ? budgetSettings(store, undefined).limits.weeklyWallMs : null,
     modelCostMilli: measuredCost(budgets),
   };
   if (!scoped || !includeFalsePass) return metrics;

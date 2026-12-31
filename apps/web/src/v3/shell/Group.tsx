@@ -1,3 +1,4 @@
+import { TaskBudget } from '../settings/WorkBudget';
 import { TaskDesktop } from '../desktop/TaskDesktop';
 import { WorkTrace, intakeOf } from './WorkTrace';
 import { Question } from './ChatComposer';
@@ -291,6 +292,7 @@ export function GroupMain({ projects, refreshChats, group, employees, meName, sp
             <WorkspaceIcon name="people"/> {members.length + 1} 位成员
           </span>
           <TeamRoom session={session} employees={employees} refresh={refresh}/>
+          {!readOnlyPreview && <TaskBudget key={session.task.id} session={session} onSaved={refresh} />}
           {!readOnlyPreview && <WatchTask task={session.task} className="story-link"/>}
           <a className="story-link" href={shellLink('/brief/' + encodeURIComponent(session.task.id))}><WorkspaceIcon name="history"/> 工作回放</a>
           <button type="button" className="btn sm" disabled={busy || Boolean(session.task.groupDissolvedAt)} onClick={dissolve}>{session.task.groupDissolvedAt ? '群已解散' : '解散群组'}</button>

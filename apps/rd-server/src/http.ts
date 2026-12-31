@@ -109,6 +109,7 @@ import { WebCheckCommand } from '@starmeta-ai/contracts/rd';
 import type { WebChecks } from './web-check/service';
 import type { DesktopPilot } from './desktop/pilot';
 import { corsOriginAllowed } from './startup-guard';
+import { readPersonalBudget, updatePersonalBudget, readTaskBudget, updateTaskBudget } from './work-budget';
 import { NotificationPrefs, readNotificationPrefs, writeNotificationPrefs } from './notification-prefs';
 import { errorSummary, log } from './log';
 
@@ -330,6 +331,17 @@ export function buildHttp(cp: ControlPlane, authToken: string, options: HttpOpti
   });
   if (!p1) app.get('/api/employee-templates', async () => ({ templates: await employeeRoleCatalog() }));
   app.get('/api/templates', async () => cp.listTemplates());
+  app.get('/api/me/budget', async req => readPersonalBudget(cp.store, p1?.budgetCaller(req).subjectId, cp.workTimeoutMs));
+  app.put('/api/me/budget', async req => updatePersonalBudget(cp.store, p1?.budgetCaller(req).subjectId, req.body, cp.workTimeoutMs));
+  app.get('/api/sessions/:id/budget', async req => {
+    const { id } = req.params as { id: string };
+    p1?.budgetCaller(req, id);
+    return readTaskBudget(cp.store, id, cp.workTimeoutMs);
+  });
+  app.put('/api/sessions/:id/budget', async req => {
+    const { id } = req.params as { id: string };
+    return updateTaskBudget(cp.store, id, req.body, cp.workTimeoutMs, p1?.budgetCaller(req, id));
+  });
   const prefsKey = (req: FastifyRequest) => p1 ? p1.userKey(req) : 'local';
   app.get('/api/me/notification-prefs', async (req) => ({ prefs: readNotificationPrefs(cp.store.database, prefsKey(req)) }));
   app.put('/api/me/notification-prefs', async (req) => {

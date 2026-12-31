@@ -1,0 +1,37 @@
+.work-budget { display: grid; gap: 16px; min-width: 0; color: var(--fg, inherit); font-size: 14px; line-height: 1.55; white-space: normal; text-align: left; }
+.work-budget .wb-card { padding: 24px; background: var(--panel, var(--bg)); border: 1px solid var(--line); border-radius: 16px; min-width: 0; }
+.v3-dialog .work-budget .wb-card { border: 0; padding: 0; }
+.work-budget h3, .work-budget h4 { margin: 0; font-size: 17px; font-weight: 650; }
+.work-budget p, .work-budget .wb-note, .work-budget small { display: block; margin: 5px 0 0; font-size: 13px; color: var(--fg-3, var(--muted)); }
+.work-budget p, .work-budget .wb-note { margin-bottom: 12px; }
+.work-budget .wb-row, .work-budget .wb-usage { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); padding: 16px 0; }
+.work-budget b { font-weight: 560; }
+.work-budget .wb-value { display: grid; gap: 8px; justify-items: end; flex: none; }
+.work-budget .wb-follow, .work-budget .wb-actions, .work-budget .wb-input { display: flex; align-items: center; gap: 8px; }
+.work-budget .wb-follow { font-size: 13px; color: var(--fg-2, inherit); cursor: pointer; }
+.work-budget .wb-follow input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+.work-budget .wb-input { padding: 0 12px 0 0; border: 1px solid var(--line-2, var(--line)); background: var(--panel, var(--bg)); border-radius: 9px; color: var(--fg-3, inherit); }
+.work-budget .wb-input:has(:disabled) { background: var(--bg); color: var(--fg-3, #69748a); }
+.work-budget .wb-input:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg); }
+.work-budget .wb-input input { width: 96px; height: 36px; padding: 0 4px 0 12px; text-align: right; outline: none; border: 0; font-size: 15px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--fg, inherit); background: transparent; }
+.work-budget .wb-input input:focus-visible { outline: none; }
+.work-budget .wb-input span { min-width: 28px; font-size: 13px; }
+.work-budget .wb-confirm { padding-top: 4px; }
+.work-budget .wb-confirm h4 { font-size: 14px; margin: 4px 0 12px; }
+.work-budget .wb-confirm .wb-row { font-size: 13px; padding: 12px 0; }
+.work-budget .wb-confirm strong { color: var(--accent); }
+.work-budget .wb-spacer { flex: 1; }
+.work-budget .wb-actions { margin-top: 18px; justify-content: flex-end; }
+.work-budget .wb-actions .btn { min-height: 36px; padding: 7px 15px; }
+.work-budget .wb-input:has([aria-invalid="true"]) { border-color: var(--err, #b83b36); }
+.work-budget [role="alert"] { color: var(--err, #b83b36); }
+.work-budget .wb-saved { color: var(--ok, #108556); }
+.work-budget .wb-usage > div { display: grid; min-width: 0; gap: 4px; overflow-wrap: anywhere; }
+.work-budget .wb-usage > div:last-child { flex: 0 1 48%; font-size: 13px; text-align: right; }
+.work-budget progress { height: 9px; width: 100%; accent-color: var(--accent); }
+@media (max-width: 640px) {
+  .work-budget .wb-row { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .work-budget .wb-value { justify-items: start; }
+  .work-budget .wb-card { padding: 16px; }
+  .work-budget .wb-actions .btn { padding-inline: 9px; }
+}

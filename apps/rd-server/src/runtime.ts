@@ -126,6 +126,8 @@ export interface AttemptContext {
   /** v3 发布：平台发布权威句柄；缺省时 `starmate_release_request` / `starmate_pipeline_status` 不注册。 */
   release?: ReleaseToolkit;
   deadlineAt?: string;
+  /** From the task's confirmed execution budget, never model input. */
+  attemptTimeoutMs?: number;
   signal?: AbortSignal;
   onLoadReceipt?: (receipt: RuntimeLoadReceipt) => void | Promise<void>;
   remember?: (text: string, scope: 'project' | 'employee', callId: string) => unknown;
@@ -206,6 +208,7 @@ export type RuntimeResult =
   | { type: 'gate_pending'; gateId: string };
 
 export interface AgentRuntime {
+  readonly workTimeoutMs?: number;
   readonly id: 'fake' | 'dsh';
   run(ctx: AttemptContext): Promise<RuntimeResult>;
   stop?(taskId: string): Promise<void>;
