@@ -58,6 +58,7 @@ function HttpEvidence({ receipt }: { receipt: HttpReceipt }) {
     {r.requested && <p>请求第 {r.requested.page} 页 · 每页 {r.requested.pageSize} 条</p>}
     {r.page !== undefined && <p>返回第 {r.page} 页 · 每页 {r.pageSize ?? '未知'} 条</p>}
     {r.count !== undefined && <p>返回 {r.count} 条{r.total !== undefined && ' · 共 ' + r.total + ' 条'}</p>}
+    {r.matchesSecond !== undefined && <p>原列表第二条的标识 · {r.matchesSecond ? '匹配' : '未返回或不一致'}</p>}
     {r.sameId !== undefined && <p>本次创建的标识 · {r.sameId ? '匹配' : r.status === 404 || r.code === 404 ? '已找不到记录' : '未返回或不匹配'}</p>}
     {r.deleted !== undefined && <p>删除结果 · {r.deleted ? '已删除' : '未删除'}</p>}
     {r.sync && <p>远端同步 · {({ pending: '等待同步', skipped: '已跳过', synced: '服务报告已同步', absent: '无远端记录', other: '未知' })[r.sync]}</p>}

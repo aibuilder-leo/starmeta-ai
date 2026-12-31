@@ -4,7 +4,7 @@ import { rmSync } from 'node:fs';
 import { z } from 'zod';
 import { WebControl, WebScene, WebPass, type WebMap, type WebRoute, type WebWalk } from '@starmeta-ai/contracts/rd';
 import type { PodSandboxProvider } from '../providers/pod-sandbox';
-import { apiResults } from './api';
+import { apiExpectations, apiResults } from './api';
 import { exportBundle } from '../runners/bundle';
 import { now, requireWeb, WebBlocked, type WebSource } from './source';
 
@@ -49,16 +49,20 @@ function attestResults(actual: string, expected: string, ok: boolean) {
   return restore ? ok === (narrowed && counts[2]!.shown === before) : expected === '减少且非空' && ok === narrowed;
 }
 
-export function attest(paths: Input['paths'], walks: WebWalk[]) {
+export function attest(paths: Input['paths'], walks: WebWalk[], apiControls?: WebControl[]) {
   requireWeb(paths.length === walks.length && new Set(walks.map(w => w.id)).size === walks.length,
     '返回的浏览器窗口数量或身份不符');
   walks.forEach((w, i) => {
     const path = paths[i]!;
+    // Each approved HTTP request has one assertion, including the extra read
+    // in a paging variant. Browser actions and assertions can differ in count.
+    const expected = apiControls ? apiExpectations(path, apiControls, path.variant) : path.expect;
+    const steps = apiControls ? expected.length : path.actions.length;
     const observations = w.frames.at(-1)?.observations ?? [];
     requireWeb(w.route === path.id && w.variant === path.variant &&
-      (w.outcome === 'blocked' || w.frames.length === path.actions.length + 1 &&
-        observations.length === path.expect.length && observations.every((o, j) => {
-          const [, test, value] = path.expect[j]!;
+      (w.outcome === 'blocked' || w.frames.length === steps + 1 &&
+        observations.length === expected.length && observations.every((o, j) => {
+          const [, test, value] = expected[j]!;
           if (test === 'results') return o.check === '结果数' && o.expected === value && attestResults(o.actual, value, o.ok);
           return o.expected === value && (test === 'absent' ? o.ok === (o.actual === '未出现') : o.ok === (o.actual === value));
         })), '回放范围、步骤或实测值与确认的条件不符');
@@ -117,7 +121,7 @@ export async function probe(provider: PodSandboxProvider, input: Input) {
       const { controls, http, walks } = apiResults(output, input.controls, paths);
       const pass = WebPass.parse({ phase, id: randomUUID(), startedAt, endedAt: now(), sandbox: sandbox.remoteRef,
         sha, snapshot: bundle.digest, entry: http.digest, http, walks, browser: 'HTTP · OpenAPI 3' });
-      attest(paths, pass.walks);
+      attest(paths, pass.walks, input.controls);
       return { pass, controls, scenes: [], labels: '', blocked: undefined };
     }
     const save = (image: string) => {
