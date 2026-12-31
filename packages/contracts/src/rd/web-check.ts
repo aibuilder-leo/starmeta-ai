@@ -15,14 +15,50 @@ export const ancillaryIndex = (path: string) =>
   /(?:^|\/)(?:(?:docs?|documentation)(?:[-_]site)?|landing(?:[-_]page)?|marketing|examples?|storybook|demos?|samples?)(?:\/|$)/i.test(path);
 export const WebSite = z.strictObject({ entry: WebIndex, unbuilt: z.array(WebIndex).max(8), template: z.literal(true).optional() });
 export type WebSite = z.infer<typeof WebSite>;
+// Only paths actually served on the isolated loopback listener. The model may
+// choose an operation, never a host, body, header, schema reference or script.
+const segment = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,45}$/);
+const endpoint = z.string().max(150).regex(/^\/(?:[A-Za-z0-9_-]+\/){0,7}[A-Za-z0-9_-]+\/?$/);
+const verb = z.enum(['GET', 'POST']);
+export const ApiOperation = z.strictObject({
+  method: verb, path: endpoint, kind: z.enum(['read', 'page', 'create', 'get', 'list', 'delete']),
+  resource: segment.optional(), parent: segment.optional(),
+}).refine(op => op.kind === 'read' || op.method === 'POST' && (
+  op.kind === 'page' ? /\/List[A-Z][A-Za-z0-9_]*$/.test(op.path) :
+    !!op.resource && !!op.parent && op.path.endsWith('/' + op.kind[0]!.toUpperCase() + op.kind.slice(1) + op.resource + (op.kind === 'list' ? 's' : ''))
+), '操作必须来自隔离服务声明的资源接口');
+export type ApiOperation = z.infer<typeof ApiOperation>;
+export const ApiCheck = z.enum(['读取成功', '分页契约一致', '创建标识一致', '回读标识一致', '列表包含新记录且分页一致', '删除已生效', '已找不到记录']);
+export type ApiCheck = z.infer<typeof ApiCheck>;
+// Keep the hash of the wire bytes and the small facts needed for independent
+// verification. Raw request or response bodies never leave the sandbox.
+export const HttpReceipt = z.strictObject({
+  method: verb, path: z.union([endpoint, z.literal('/openapi.json')]),
+  status: z.int().min(100).max(599), elapsedMs: z.int().min(0).max(120000),
+  digest: ContentHash, bytes: z.int().min(0).max(4194304),
+  code: z.union([z.int(), z.literal('other')]).optional(), fields: z.array(segment).max(16),
+  operations: z.int().nonnegative().optional(),
+  coverage: z.strictObject({
+    selected: z.int().nonnegative(), restricted: z.int().nonnegative(), inputs: z.int().nonnegative(), other: z.int().nonnegative(),
+  }).optional(),
+  requested: z.strictObject({ page: z.literal(1), pageSize: z.union([z.literal(20), z.literal(100)]) }).optional(),
+  sameId: z.boolean().optional(),
+  count: z.int().nonnegative().optional(), total: z.int().optional(),
+  page: z.int().optional(), pageSize: z.int().optional(), deleted: z.boolean().optional(),
+  sync: z.enum(['pending', 'skipped', 'synced', 'absent', 'other']).optional(),
+}).refine(r => !r.coverage || r.method === 'GET' && r.path === '/openapi.json' &&
+  Object.values(r.coverage).reduce((n, count) => n + count, 0) === r.operations, '范围计数必须来自本次服务声明')
+  .refine(r => !r.requested || r.method === 'POST' && /\/List[A-Z]/.test(r.path), '只记录固定的分页输入');
+export type HttpReceipt = z.infer<typeof HttpReceipt>;
 export const WebControl = z.strictObject({
   after: key.optional(), maxLength: z.int().min(1).max(240).optional(),
   disclosure: z.literal(true).optional(),
   listTab: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(),
   section: z.strictObject({ id: z.string().regex(/^[a-zA-Z][\w-]{0,63}$/), title: label }).optional(),
-  key, role: z.enum(['button', 'link', 'tab', 'textbox', 'combobox', 'checkbox', 'radio', 'switch', 'spinbutton', 'searchbox', 'status']),
+  key, role: z.enum(['button', 'link', 'tab', 'textbox', 'combobox', 'checkbox', 'radio', 'switch', 'spinbutton', 'searchbox', 'status', 'operation']), api: ApiOperation.optional(),
   name: label, unnamed: z.literal(true).optional(), byValue: z.literal(true).optional(), liveId: z.string().regex(/^[A-Za-z][\w-]{0,39}$/).optional(), readOnly: z.literal(true).optional(), group: label.optional(), pressed: z.boolean().optional(), selected: label.optional(), options: z.array(label).max(32).optional(), blocked: z.boolean(),
-}).refine(c => !c.section || c.role === 'link' && !c.blocked && !c.unnamed, '只有可用链接才能绑定页面段落')
+}).refine(c => (c.role === 'operation') === !!c.api && (!c.api || !c.after && !c.blocked && !c.readOnly), '接口入口必须绑定一项真实操作')
+  .refine(c => !c.section || c.role === 'link' && !c.blocked && !c.unnamed, '只有可用链接才能绑定页面段落')
   .refine(c => !c.maxLength || ['textbox', 'searchbox'].includes(c.role), '输入长度上限仅适用于文本框')
   .refine(c => !c.disclosure || c.role === 'button' && !c.unnamed && !c.byValue && c.pressed === undefined,
     '展开控件必须绑定可见的分组名称')
@@ -32,9 +68,11 @@ export const WebControl = z.strictObject({
 export type WebControl = z.infer<typeof WebControl>;
 
 // References are resolved against the observed controls, never CSS, JS or a URL.
-export const WebAction = z.tuple([key, z.enum(['click', 'fill', 'select', 'enter']), value]);
+export const WebAction = z.tuple([key, z.enum(['click', 'fill', 'select', 'enter', 'request']), value])
+  .refine(([, op, v]) => op !== 'request' || !v, '请求不接受自定义参数');
 export const WebExpectation = z.tuple([z.union([key, z.literal('page')]),
-  z.enum(['text', 'absent', 'content', 'value', 'pressed', 'selected', 'checked', 'visible', 'section', 'results']), value])
+  z.enum(['text', 'absent', 'content', 'value', 'pressed', 'selected', 'checked', 'visible', 'section', 'results', 'http']), value])
+  .refine(([k, rule, v]) => rule !== 'http' || k !== 'page' && ApiCheck.safeParse(v).success, '只能核对已知的接口契约')
   .refine(([target, rule, expected]) => rule !== 'results' || target === 'page' && ['减少且非空', '无匹配项', '恢复初始数量'].includes(expected),
     '结果数量只能在页面级比较');
 export const WebPath = z.strictObject({
@@ -51,9 +89,9 @@ export const WebCall = z.strictObject({
 });
 export type WebCall = z.infer<typeof WebCall>;
 export const WebFrame = z.strictObject({
-  at: stamp, action: z.string().min(1).max(420), state: value.optional(), image: ContentHash,
+  at: stamp, action: z.string().min(1).max(420), state: value.optional(), image: ContentHash.optional(), http: HttpReceipt.optional(),
   observations: z.array(z.strictObject({ check: label, expected: value, actual: value, ok: z.boolean() })).max(6),
-});
+}).refine(f => !!f.image !== !!f.http, '每步必须有且仅有一种现场证据');
 export type WebFrame = z.infer<typeof WebFrame>;
 export const WebWalk = z.strictObject({
   id: z.uuid(), route: routeId, variant: z.boolean(), outcome: z.enum(['pass', 'fail', 'blocked']),
@@ -65,7 +103,7 @@ export type WebWalk = z.infer<typeof WebWalk>;
 
 // The map's preview is stable across later attempts. A failed assertion is
 // still reproducible. Older maps without previews keep their existing scope.
-export function webMapReadiness(samples: Pick<WebWalk, 'route' | 'outcome' | 'denied'>[] = []) {
+export function webMapReadiness(samples: Pick<WebWalk, 'route' | 'outcome' | 'denied'>[] = [], api = false) {
   const unavailable = samples.filter(w => w.outcome === 'blocked');
   const blocked = new Set(unavailable.map(w => w.route));
   const captured = samples.length - unavailable.length;
@@ -75,14 +113,14 @@ export function webMapReadiness(samples: Pick<WebWalk, 'route' | 'outcome' | 'de
     return { blocked, status: 'blocked' as const, message: `全部 ${samples.length} 条候选路径受阻，暂时无法走查。${reason}` };
   }
   const mismatches = samples.filter(w => w.outcome === 'fail').length;
-  const message = `已实拍 ${captured} / ${samples.length} 条候选路径。` +
+  const message = `已${api ? '实测' : '实拍'} ${captured} / ${samples.length} 条候选路径。` +
     (blocked.size ? `${blocked.size} 条受阻，只能回看。` : '') +
     (mismatches ? `${mismatches} 条与推测的预期不符，请先核对产品约定。` : '请选出要检查的路径，核对预期结果。');
   return { blocked, status: 'draft' as const, message };
 }
 
 // Discovery observations have no verdict. They remain available when inference fails.
-const observation = WebFrame.refine(f => !f.observations.length, '探索现场没有验收结论');
+const observation = WebFrame.refine(f => !!f.image && !f.observations.length, '探索现场没有验收结论');
 export const WebScene = z.strictObject({
   via: key, title: label, labels: z.array(label).max(14), frame: observation,
   aliases: z.array(key).max(9).optional(),
@@ -92,21 +130,24 @@ export type WebScene = z.infer<typeof WebScene>;
 export const WebHint = z.strictObject({ file: label, line: z.int().positive(), title: label });
 export type WebHint = z.infer<typeof WebHint>;
 export const WebSurvey = z.strictObject({
-  site: WebSite.optional(), preview: z.enum(['static', 'dev']), entryPath: z.string().regex(/^\/(?:#\/[a-z0-9_/?=&.-]{0,96})?$/i), sources: z.array(label).max(40), controls: z.array(WebControl).max(160),
+  site: WebSite.optional(), preview: z.enum(['static', 'dev', 'dsh', 'asgi']), http: HttpReceipt.optional(), entryPath: z.string().regex(/^\/(?:#\/[a-z0-9_/?=&.-]{0,96})?$/i), sources: z.array(label).max(40), controls: z.array(WebControl).max(160),
   entry: ContentHash, scenes: z.array(WebScene).max(10).optional(), hints: z.array(WebHint).max(32).optional(),
-});
+}).refine(s => s.preview === 'asgi'
+  ? s.http?.path === '/openapi.json' && s.http.method === 'GET' && s.http.status === 200 && s.http.digest === s.entry &&
+    !s.site && !s.scenes?.length && s.controls.every(c => c.api)
+  : !s.http && s.controls.every(c => !c.api), '接口证据与页面证据不可混用');
 export type WebSurvey = z.infer<typeof WebSurvey>;
-export const WebMapBody = WebSurvey.extend({
+export const WebMapBody = WebSurvey.safeExtend({
   projectId: label, sha: GitCommitSha, environment: ContentHash, at: stamp,
   routes: z.array(WebRoute).max(10), samples: z.array(WebWalk).max(10).optional(), discovery: WebCall,
 });
-export const WebMap = WebMapBody.extend({ revision: ContentHash });
+export const WebMap = WebMapBody.safeExtend({ revision: ContentHash });
 export type WebMap = z.infer<typeof WebMap>;
 export const WebPass = z.strictObject({
   id: z.uuid(), phase: z.enum(['discover', 'preview', 'walk', 'replay', 'verify']), sha: GitCommitSha,
   startedAt: stamp, endedAt: stamp, sandbox: label, browser: label, snapshot: ContentHash,
   startupRetries: z.int().min(1).max(4).optional(),
-  entry: ContentHash, walks: z.array(WebWalk).max(20),
+  entry: ContentHash, http: HttpReceipt.optional(), walks: z.array(WebWalk).max(20),
 });
 export type WebPass = z.infer<typeof WebPass>;
 // from is the Git parent used for this attempt. A rejected, ineffective edit may be skipped.

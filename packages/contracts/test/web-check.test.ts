@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ProductOutline, WebRun, ancillaryIndex, webMapReadiness, WebScene, WebSite, WebControl, WebCheckCommand, WebPath, WebWalk } from '../src/rd';
+import { WebFrame, WebSurvey, ProductOutline, WebRun, ancillaryIndex, webMapReadiness, WebScene, WebSite, WebControl, WebCheckCommand, WebPath, WebWalk } from '../src/rd';
 
 const hash = 'sha256:' + '1'.repeat(64);
 const run = { action: 'run', employeeId: 'member', requestId: crypto.randomUUID(), confirmed: true, sha: 'a'.repeat(40), revision: hash, scope: ['w1'], repair: false };
@@ -17,6 +17,30 @@ describe('Web 项目走查', () => {
     expect(mixed.message).toContain('预期不符');
     expect(webMapReadiness([{ ...blocked, denied: 0 }]).message).not.toContain('写请求');
     expect(webMapReadiness(undefined).blocked.size).toBe(0);
+  });
+
+  it('binds API discovery to a live schema, with typed per-step receipts and no arbitrary requests', () => {
+    const http = { method: 'GET', path: '/openapi.json', status: 200, bytes: 300, elapsedMs: 6, fields: [], digest: hash, operations: 9 };
+    const api = { method: 'POST', path: '/api/CreateNote', kind: 'create', resource: 'Note', parent: 'Folder' };
+    const control = { role: 'operation', name: 'CreateNote', key: 'c1', blocked: false, api };
+    const survey = { preview: 'asgi', entryPath: '/', entry: hash, sources: ['app/main.py'], controls: [control], http };
+    expect(WebSurvey.parse(survey)).toEqual(survey);
+    for (const patch of [{ http: undefined }, { preview: 'dsh' }, { entry: 'sha256:' + '2'.repeat(64) }, { http: { ...http, status: 403 } }])
+      expect(WebSurvey.safeParse({ ...survey, ...patch }).success).toBe(false);
+    for (const path of ['https://external/api/CreateNote', '//internal/api/CreateNote', '/../CreateNote', '/api/CreateNote?q=1', '/api/DeleteNote'])
+      expect(WebControl.safeParse({ ...control, api: { ...api, path } }).success).toBe(false);
+    const frame = { http, at: new Date().toISOString(), action: '接口声明', observations: [] };
+    expect(WebFrame.parse(frame)).toEqual(frame);
+    const coverage = { selected: 2, restricted: 3, inputs: 3, other: 1 };
+    expect(WebFrame.safeParse({ ...frame, http: { ...http, coverage } }).success).toBe(true);
+    expect(WebFrame.safeParse({ ...frame, http: { ...http, operations: 10, coverage } }).success).toBe(false);
+    expect(WebFrame.safeParse({ ...frame, http: { ...http, requested: { page: 1, pageSize: 20 } } }).success).toBe(false);
+    for (const patch of [{ image: hash }, { http: undefined }, { http: { ...http, body: 'raw' } }])
+      expect(WebFrame.safeParse({ ...frame, ...patch }).success).toBe(false);
+    const p = { title: '创建', goal: '返回相同标识', actions: [['c1', 'request', '']], expect: [['c1', 'http', '创建标识一致']] };
+    expect(WebPath.parse(p)).toEqual(p);
+    expect(WebPath.safeParse({ ...p, actions: [['c1', 'request', '{}']] }).success).toBe(false);
+    expect(WebPath.safeParse({ ...p, expect: [['c1', 'http', '200']] }).success).toBe(false);
   });
 
   it('preserves the actual parent when retrying from the same source', () => {

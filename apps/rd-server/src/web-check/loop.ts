@@ -6,6 +6,7 @@ import { now, requireWeb, type WebSource } from './source';
 type Path = WebRoute & { variant: boolean };
 type Runner = (phase: WebPass['phase'], sha: string, paths: Path[]) => Promise<WebPass>;
 export function variation(route: WebRoute, salt: string, controls: WebControl[] = []): Path | undefined {
+  if (route.expect.some(([, rule, test]) => rule === 'http' && test.includes('分页'))) return { ...route, variant: true };
   const swaps = new Map<string, string>();
   for (const [key, op, original] of route.actions) {
     if (op !== 'fill' || !original || original.length > 215) continue;
@@ -43,7 +44,7 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
     const pass = await probe(phase, sha, routes);
     requireWeb(!sandboxes.has(pass.sandbox) && pass.sha === sha && pass.phase === phase &&
       pass.walks.length === routes.length && routes.every((r, i) => pass.walks[i]?.route === r.id && pass.walks[i]?.variant === r.variant),
-    '请核对浏览器环境、提交版本和选中的操作，确认一致后再试。');
+    '请核对隔离环境、提交版本和选中的操作，确认一致后再试。');
     sandboxes.add(pass.sandbox);
     return pass;
   };
@@ -51,11 +52,11 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
   const finish = (status: WebRun['status'], message: string) => { run.status = status; announce(message); };
   announce('正在用选定的版本逐项操作。');
   const baseline = await verifyFresh('walk', run.sha, paths);
-  requireWeb(!blocked(baseline), blocked(baseline)?.note || '没能打开页面，还不能判断产品是否有问题。');
+  requireWeb(!blocked(baseline), blocked(baseline)?.note || '没能完成操作，还不能判断产品是否有问题。');
   if (!failures(baseline).length) {
-    announce('正在单独核对浏览器里的操作结果。');
+    announce('正在独立核对实测结果。');
     const result = await judge(ask, paths, baseline.walks);
-    requireWeb(reviewDecision(baseline, result.verdict) === 'accepted', '验收结论和浏览器里的结果不一致，请核对操作记录。');
+    requireWeb(reviewDecision(baseline, result.verdict) === 'accepted', '验收结论和实测结果不一致，请核对操作记录。');
     return finish('passed', '选中的操作都符合预期，没有改代码。');
   }
   announce('有操作没达到预期，正在换一个干净的环境再试一次。');
@@ -80,17 +81,17 @@ export async function exercise(run: WebRun, map: WebMap, repo: WebSource, ask: A
     const candidate: WebRun['candidates'][number] = { sha: patch.sha, from, files: patch.files, patch: save(patch.diff),
       at: now(), attempt, status: 'checking' };
     run.candidates.push(candidate);
-    announce('第 ' + attempt + ' 版已改好。正在用新浏览器重试原来的操作，顺带检查相关功能。');
+    announce('第 ' + attempt + ' 版已改好。正在用新沙箱重试原来的操作，顺带检查相关功能。');
     const verify = await verifyFresh('verify', patch.sha, checks);
     if (blocked(verify)) {
       candidate.status = 'blocked';
       return finish('blocked', blocked(verify)?.note || '没能在新环境中完成操作，还不能判断是否修好。');
     }
-    announce('正在单独验收。只看浏览器里的结果，不参考开发过程。');
+    announce('正在单独验收。只看实测记录和确认的预期，不参考开发过程。');
     const result = await judge(ask, checks, verify.walks);
     candidate.status = reviewDecision(verify, result.verdict);
     if (candidate.status === 'accepted') return finish('review', '本版已通过独立验收，请负责人审查改动。代码尚未发布。');
-    if (candidate.status === 'blocked') return finish('blocked', '验收结论和浏览器里的结果不一致，请核对操作记录。');
+    if (candidate.status === 'blocked') return finish('blocked', '验收结论和实测结果不一致，请核对操作记录。');
     // A different wrong value is not progress. Compare the same assertion on the same input.
     const remaining = failures(verify);
     const retained = pending.some(before => {

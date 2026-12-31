@@ -84,7 +84,8 @@ test('allows the deployment templates and blocks deployed values and Secret mani
   const repo = fixture(t);
   repo.write('deploy/README.md', '# Deployment\n');
   repo.write('deploy/web-check/Dockerfile', 'FROM scratch\n');
-  for (const file of ['preview.mjs', 'browser.mjs']) repo.write('deploy/web-check/' + file, 'export {};\n');
+  repo.write('deploy/web-check/asgi.py', '# Start the isolated application\n');
+  for (const file of ['preview.mjs', 'browser.mjs', 'api.mjs', 'runtime.mjs']) repo.write('deploy/web-check/' + file, 'export {};\n');
   repo.write('deploy/galaxy/projects.example.json', '[]\n');
   repo.write('deploy/galaxy/manage.py', '# Deploy from pinned images\n');
   repo.write('deploy/helm/starmeta/Chart.yaml', 'apiVersion: v2\nname: starmeta\n');

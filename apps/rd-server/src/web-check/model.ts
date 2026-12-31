@@ -5,6 +5,7 @@ import { fieldStyle } from '../plain-language';
 import { DshChatRuntime } from '../chat/runtime';
 import type { DshModelConfig } from '../dsh-coding';
 import { desktopFetch, recordStream } from '../desktop/model';
+import { allowedApiPath, failedRequest, handlerBody } from './api';
 import { StateTextSwap, WebBlocked, now, readable, requireWeb, type WebSource } from './source';
 
 const summary = z.string().trim().min(1).max(400).refine(readable);
@@ -117,6 +118,8 @@ function filterWithAssertion(path: WebPath, lookup: (key: string) => WebControl 
 }
 
 export function allowedPath(path: WebPath, controls: WebControl[]) {
+  if (controls.some(c => c.api)) return readable(JSON.stringify(path)) && allowedApiPath(path, controls);
+  if (path.actions.some(([, op]) => op === 'request') || path.expect.some(([, op]) => op === 'http')) return false;
   const lookup = (key: string) => controls.find(c => c.key === key && !c.blocked);
   const reached = (c: WebControl, end: number) => !c.after ||
     path.actions.slice(0, end).some(([k, op]) => k === c.after && op === 'click');
@@ -188,22 +191,33 @@ export async function develop(ask: Ask, repo: WebSource, sha: string, reference:
     const limit = controls.find(c => c.key === key)?.maxLength;
     return op === 'fill' && limit ? [{ field: labels[i], maxLength: limit }] : [];
   });
-  const symptom = { goal: issue.variant ? undefined : route.goal, failures, mappedLimits: limits,
+  const request = failedRequest(route, issue, controls);
+  const symptom = { goal: issue.variant ? undefined : route.goal, failures, request, mappedLimits: limits,
     actions: route.actions.map(([, op, value], i) => [labels[i], op, value]) };
   const { files, changed } = repo.shortlist(sha, reference, labels);
-  requireWeb(files.length, '未找到可交付的前端源文件');
+  requireWeb(files.length, '未找到允许修复的产品源文件');
   const locate = await ask('locate', '在 files 中定位可复现的症状。changed 是从建图到出错版本实际变动的可选文件，不含自动修复。优先查其中能解释这组失败的文件，包括共用组件。不要只凭入口名称定位。previous 中 retained 为 false 的修改未使原有失败项通过，已撤回，请重新定位。只选最相关的 1 到 3 个文件。输出 {summary,files:[完整路径]}。',
     { symptom, changed, previous, files }, location);
   const selected = [...new Set(locate.files)].filter(f => files.includes(f));
-  const sources = selected.map(file => ({ file, changed: changed.includes(file), code: repo.read(sha, file, 65000) })).filter(s => s.code);
+  const sources = selected.map(file => {
+    const code = repo.read(sha, file, request ? 96000 : 65000);
+    return { file, changed: changed.includes(file), code: request ? handlerBody(code, request) : code };
+  }).filter(s => s.code);
   const usable = sources.filter((s, i) => sources.slice(0, i + 1).reduce((n, f) => n + f.code.length, 0) < 68000);
   requireWeb(usable.length, '定位到的源文件不适合自动修复');
-  const inputs = usable.map(s => ({ ...s, recentEdit: s.changed && !previous.some(p => p.retained && p.files.includes(s.file))
+  const inputs = usable.map(s => ({ ...s, recentEdit: !request && s.changed && !previous.some(p => p.retained && p.files.includes(s.file))
     ? repo.recentEdit(reference, s.file, s.code) : undefined }));
   const expected = route.expect.flatMap(([, rule, value]) => ['text', 'content'].includes(rule) && value ? [value] : []);
   const propose = async (feedback = '') => {
-    const solution = await ask('repair', '你是前端开发。根据给定可复现症状修正其根因。changed 为 true 表示文件在建图到出错版本间发生过变更。recentEdit 标出出错版本的小范围变动，按 left、text、right 连接即为当前源码片段。text 为空表示删除发生在 left 和 right 之间。请先核对该处能否解释症状，只改必要字符。保留其他状态、判断顺序与提示的对应关系。若提示已存在，检查触发条件，不要移动或调换文案。mappedLimits 为建图时实测的输入长度上限，请保留已确认的限制，不能靠猜测放宽限制。不要改动无关行为，不要硬编码输入，不要修改测试、校验或权限。只输出 {summary,changes:[{file,before,after}]}。before 必须是所给文件中能唯一匹配的原文（包含准确空白），after 是替换后的新片段。仅做最小范围的文本替换。' + feedback,
+    const role = repo.runtime === 'asgi' ? '你是后端开发。只修正失败操作对应的接口实现。仅提供对应函数体。request 中列出已确认的返回约定和本次实际响应的字段名，先逐一对照字段名称与取值来源。不可更改认证、权限、数据库连接和路由声明，不得使用测试数据的固定标识。' : '你是前端开发。';
+    const solution = await ask('repair', role + '根据给定可复现症状修正其根因。changed 为 true 表示文件在建图到出错版本间发生过变更。recentEdit 标出出错版本的小范围变动，按 left、text、right 连接即为当前源码片段。text 为空表示删除发生在 left 和 right 之间。请先核对该处能否解释症状，只改必要字符。保留其他状态、判断顺序与提示的对应关系。若提示已存在，检查触发条件，不要移动或调换文案。mappedLimits 为建图时实测的输入长度上限，请保留已确认的限制，不能靠猜测放宽限制。不要改动无关行为，不要硬编码输入，不要修改测试、校验或权限。只输出 {summary,changes:[{file,before,after}]}。before 必须是所给文件中能唯一匹配的原文（包含准确空白），after 是替换后的新片段。仅做最小范围的文本替换。' + feedback,
       { symptom, sources: inputs }, repair);
+    if (request) for (const change of solution.changes) {
+      const original = usable.find(s => s.file === change.file)?.code;
+      requireWeb(original?.includes(change.before) && !/\n\S|\r/.test(change.after) &&
+        !/\b(?:import|exec|eval|__import__|Depends|Header|os|sys|subprocess|socket)\b|auth|permission|resolve_\w+_access/i.test(change.before + '\n' + change.after),
+      '接口修改超出失败处理函数或涉及敏感逻辑。');
+    }
     return repo.apply(sha, solution.changes, usable.map(s => s.file), { reference, expected });
   };
   try { return await propose(); }
@@ -214,7 +228,7 @@ export async function develop(ask: Ask, repo: WebSource, sha: string, reference:
 }
 
 export function judge(ask: Ask, paths: (WebRoute & { variant: boolean })[], walks: WebWalk[]) {
-  return ask('judge', '你是独立验收人。仅依据提供的验收意图、浏览器实测操作和最终断言判断。每条记录是一次独立实验。变体使用不同输入，以这次实际操作和对应断言为准，不跨记录比对输入值。全部符合预期才能通过。有任何实际不符合预期必须拒绝，证据不足则 unclear。输出 {summary,verdict}，verdict 只能是 pass、fail 或 unclear。', {
+  return ask('judge', '你是独立验收人。仅依据提供的验收意图、浏览器操作或隔离服务请求及实测断言判断。接口只验收临时数据库上的可见行为，不推断远端运行时同步。每条记录是一次独立实验。变体使用不同输入，以这次实际操作和对应断言为准，不跨记录比对输入值。全部符合预期才能通过。有任何实际不符合预期必须拒绝，证据不足则 unclear。输出 {summary,verdict}，verdict 只能是 pass、fail 或 unclear。', {
     evidence: walks.map(w => {
       const path = paths.find(r => r.id === w.route && r.variant === w.variant);
       requireWeb(path, '缺少本次验收的操作条件');
@@ -222,7 +236,10 @@ export function judge(ask: Ask, paths: (WebRoute & { variant: boolean })[], walk
         : { title: path.title, goal: path.goal };
       return { ...intent, route: w.route, variant: w.variant, denied: w.denied,
         inputs: path.actions.filter(([, op]) => op === 'fill').map(([, , value]) => value),
-        actions: w.frames.map(f => f.action), observations: w.frames.at(-1)?.observations };
+        actions: w.frames.map(f => f.action), receipts: w.frames.flatMap(f => f.http ?
+          [{ status: f.http.status, code: f.http.code, result: f.state, requested: f.http.requested,
+            page: f.http.page, pageSize: f.http.pageSize, count: f.http.count, total: f.http.total, sameId: f.http.sameId }] : []),
+        observations: w.frames.at(-1)?.observations };
     }),
   }, judgement);
 }

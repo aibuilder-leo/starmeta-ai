@@ -18,6 +18,8 @@ const hidden = /(?:bearer\s+[\w.-]+|(?:password|api[_-]?key|access[_-]?token|aut
 export const readable = (s: string) => !hidden.test(s) && !s.includes('\0');
 const simple = /^[\w-][\w./-]{0,225}$/;
 const sourceFile = /\.(?:m?[jt]sx?|vue|svelte|css|html)$/;
+const endpointFile = /^app\/(?:api|routes?|routers?|controllers?|endpoints?)\/(?:[\w-]+\/)*[\w-]+\.py$/;
+const sensitiveHandler = /(?:auth|account|token|permission|privilege|identity|credential|secret|admin|payment|billing|security|middleware|migration|__init__|(?:^|[/_])keys?\b)/i;
 const special = /(?:^|\/)(?:node_modules|dist|build|vendor|coverage|test[s]?|e2e|__tests__|fixtures|deploy|server|scripts|auth|\.|[^/]*(?:\.test|\.spec|\.min|\.config|\.d)\.[^/]*)\b/i;
 export type Change = { file: string; before: string; after: string };
 
@@ -30,6 +32,7 @@ export class WebSource {
   readonly path: string;
   readonly files: string[];
   readonly writable: string[];
+  readonly runtime?: 'dsh' | 'asgi';
   constructor(repo: string, readonly home: string, runId: string, readonly base: string, protectedPaths: string[]) {
     const objects = gitOk(repo, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], home);
     requireWeb(!/[\n\r]/.test(objects), '仓库对象目录无效');
@@ -38,6 +41,9 @@ export class WebSource {
     this.path = join(parent, runId + '.git');
     gitOk(parent, ['init', '-q', '--bare', '--object-format=' + (base.length === 64 ? 'sha256' : 'sha1'), this.path], home);
     writeFileSync(join(this.path, 'objects/info/alternates'), objects + '\n', { mode: 0o600, flag: 'wx' });
+    // Object alternates do not inherit the source repository's shallow file.
+    // This run starts at the approved base and only creates children of it.
+    writeFileSync(join(this.path, 'shallow'), GitCommitSha.parse(base) + '\n', { mode: 0o600, flag: 'wx' });
     const rows = this.git(['ls-tree', '-rz', base]).split('\0').filter(Boolean);
     this.files = rows.flatMap(row => {
       const name = row.slice(row.indexOf('\t') + 1);
@@ -46,7 +52,44 @@ export class WebSource {
       if (!row.startsWith('100644 blob ') || !simple.test(name) || name.includes('..')) return [];
       try { assertProtectedRepositoryPath(name, protectedPaths); return [name]; } catch { return []; }
     });
-    this.writable = this.files.filter(f => sourceFile.test(f) && !special.test(f) && !/\/(?:api|backend|[^/]+-server)\//.test('/' + f));
+    this.runtime = this.detectRuntime();
+    this.writable = this.files.filter(f => !special.test(f) && !ancillaryIndex(f) && (this.runtime === 'asgi' ?
+      endpointFile.test(f) && !sensitiveHandler.test(f) :
+      sourceFile.test(f) && !/\/(?:api|backend|[^/]+-server)\//.test('/' + f)));
+  }
+
+  // Resolve an executable surface before classifying a dual-surface package
+  // as desktop-only. Product and repository names play no part in selection.
+  private detectRuntime() {
+    const has = (...names: string[]) => names.every(f => this.files.includes(f));
+    if (has('package.json', 'pnpm-lock.yaml', 'dsh-pin.json')) {
+      const pkg = JSON.parse(this.read(this.base, 'package.json') || '{}');
+      if (pkg.dsh?.client?.platform === 'web' && pkg.dsh?.bundle &&
+        (pkg.scripts?.prepack || pkg.scripts?.['build:client'])) return 'dsh' as const;
+    }
+    if (has('pyproject.toml', 'uv.lock', 'app/main.py') && /\bfastapi\b/i.test(this.read(this.base, 'pyproject.toml')) &&
+      /^app\s*=\s*(?:fastapi\.)?FastAPI\s*\(/m.test(this.read(this.base, 'app/main.py'))) return 'asgi' as const;
+  }
+
+  private runtimeEntry(preview: 'dsh' | 'asgi') {
+    const api = preview === 'asgi';
+    const sources = api ? ['app/main.py', 'pyproject.toml', 'uv.lock'] : ['package.json', 'dsh-pin.json', 'pnpm-lock.yaml'];
+    const tests = this.files.filter(f => f.length <= 120 && (api ? /^(?:tests?|smoke)\/.*test_[\w-]+\.py$/ :
+      /^tests?\/.*(?:ui|client|sidebar|settings)[\w.-]*\.[cm]?[jt]sx?$/).test(f));
+    const weight = (f: string) => Number(/smoke|e2e|integration/.test(f)) * 2 + Number(/lifecycle|readonly|sidebar|settings/.test(f));
+    const hints: WebHint[] = [];
+    for (const [file, code] of this.readBatch(tests.sort((a, b) => weight(b) - weight(a)).slice(0, 48))) {
+      const pattern = api ? /^\s*(?:async\s+)?def\s+(test_\w+)\(/gm : /\b(?:test|it)\(\s*['"]([^'"\n]{4,110})['"]/g;
+      for (const m of [...code.matchAll(pattern)].slice(0, 5)) {
+        const title = m[1]!.trim();
+        if (!title || title.length > 110 || /password|api.?key|token|secret|bearer|密钥|验证码|[\w.-]+@[\w.-]+\.\w+/i.test(title)) continue;
+        hints.push({ file, line: code.slice(0, m.index).split('\n').length, title });
+        if (!sources.includes(file)) sources.push(file);
+        if (hints.length === 32) break;
+      }
+      if (hints.length === 32) break;
+    }
+    return { entryPath: '/', preview, site: undefined, sources, hints, titles: hints.map(h => h.title).join('\n').slice(0, 2800) };
   }
 
   private git(args: string[], input?: string) {
@@ -119,6 +162,7 @@ export class WebSource {
   }
 
   discover() {
+    if (this.runtime) return this.runtimeEntry(this.runtime);
     const has = (file: string) => this.files.includes(file);
     const dev = has('package.json') && JSON.parse(this.read(this.base, 'package.json') || '{}').scripts?.dev;
     const preview: WebMap['preview'] = typeof dev === 'string' && dev.trim() && (!has('index.html') || has('pnpm-lock.yaml')) ? 'dev' : 'static';
@@ -161,7 +205,7 @@ export class WebSource {
     const words = [...new Set(keywords.filter(s => s.length >= 2 && s.length <= 32 && !s.includes('\n')))].slice(0, 10);
     if (words.length) {
       const result = spawnSync('git', ['grep', '-lzF', ...words.flatMap(w => ['-e', w]), sha, '--',
-        '*.tsx', '*.jsx', '*.html', '*.ts', '*.js', '*.vue', '*.svelte'], { cwd: this.path, env: gitEnv(this.home), encoding: 'utf8', timeout: 6000 });
+        '*.tsx', '*.jsx', '*.html', '*.ts', '*.js', '*.mjs', '*.py', '*.vue', '*.svelte'], { cwd: this.path, env: gitEnv(this.home), encoding: 'utf8', timeout: 6000 });
       if (!result.status) for (const path of result.stdout.split('\0')) matches.add(path.slice(sha.length + 1));
     }
     const score = (f: string) => Number(changed.has(f)) * 20 + Number(matches.has(f)) * 10 + Number(!f.endsWith('.css'));
@@ -209,7 +253,7 @@ export class WebSource {
       this.git(['update-index', '--cacheinfo', '100644', oid, file]);
     }
     const tree = this.git(['write-tree']).trim();
-    const candidate = this.git(['commit-tree', tree, '-p', sha, '-m', 'fix: restore verified browser behaviour']).trim();
+    const candidate = this.git(['commit-tree', tree, '-p', sha, '-m', 'fix: restore verified product behaviour']).trim();
     const diff = this.git(['diff', '--no-ext-diff', '--no-textconv', '--binary', this.base, candidate]);
     requireWeb(diff.trim() && diff.length < 60_000 && readable(diff), '候选为空、过大或含敏感信息');
     this.git(['update-ref', 'refs/heads/candidate', candidate]);

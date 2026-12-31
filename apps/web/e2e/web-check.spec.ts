@@ -457,3 +457,78 @@ test('后端和桌面源码路径可查依据，由旧宣传页生成的记录�
   await expect(page.getByText('历史辅助页面')).toBeVisible();
   await expect(page.getByRole('button', { name: /走查所选路径|走查这条路径/ })).toHaveCount(0);
 });
+
+test('后端路径回放使用真实字段语义，不请求虚构的页面截图', async ({ page }) => {
+  const projects = [{ id: 'notes', name: '笔记服务' }];
+  const at = new Date().toISOString();
+  const sha = 'a'.repeat(40), digest = 'sha256:' + '3'.repeat(64);
+  const http = { method: 'GET', path: '/openapi.json', status: 200, fields: [], digest, elapsedMs: 14, bytes: 1439, operations: 6, coverage: { selected: 1, restricted: 3, inputs: 2, other: 0 } };
+  const entry = { action: '读取本次服务的接口声明', http, at, observations: [] };
+  const operation = { method: 'POST', path: '/v1/ListNotes', kind: 'page' };
+  const example = { action: 'POST /v1/ListNotes', at, http: {
+    ...http, method: 'POST', path: operation.path, operations: undefined, coverage: undefined, requested: { page: 1, pageSize: 100 }, fields: ['Notes', 'Page'], page: 1, pageSize: 100, count: 2, total: 2, code: 0,
+  }, observations: [{ check: 'ListNotes', actual: '分页契约一致', expected: '分页契约一致', ok: true }] };
+  const sample = { id: 'sample', route: 'w1', outcome: 'pass', frames: [entry, example], note: '', denied: 0 };
+  const map = { entry: digest, preview: 'asgi', http, sha, revision: digest, at, entryPath: '/', sources: ['app/main.py'],
+    controls: [{ key: 'c1', role: 'operation', name: 'ListNotes', api: operation, blocked: false }],
+    routes: [{ id: 'w1', area: '笔记', title: '查看全部笔记', goal: '列表可以分页', actions: [['c1', 'request', '']], expect: [['c1', 'http', '分页契约一致']] }],
+    samples: [sample], discovery: { summary: '列表契约' } };
+  const images: string[] = [];
+  await page.route('**/rd-api/api/**', r => {
+    const path = new URL(r.request().url()).pathname;
+    if (path.endsWith('/overview')) return r.fulfill({ json: { projects, employees: [], webCheckProjectIds: ['notes'],
+      intakeProjectIds: [], sessions: { inbox: [], active: [], recent: [] }, inbox: [], active: [], recent: [], triggers: [] } });
+    if (path.endsWith('/chats')) return r.fulfill({ json: { chats: [] } });
+    if (path.includes('/web-check/evidence/')) images.push(path);
+    if (path.endsWith('/web-check')) return r.fulfill({ json: { enabled: true, sha, history: [], map,
+      employees: [{ id: 'e1', name: '小研', repair: false }], current: {
+        id: 'service', status: 'draft', startedAt: at, sha, calls: [], passes: [], candidates: [], mapRevision: digest, message: '已实测',
+      } } });
+    return r.fulfill({ status: 404, json: {} });
+  });
+  await page.goto('/#/v3/check/notes?shell=3');
+  const detail = page.getByRole('region', { name: '路径详情' });
+  const receipt = detail.getByRole('region', { name: '接口回执' });
+  await expect(receipt.getByText('/v1/ListNotes')).toBeVisible();
+  await expect(receipt.getByText('业务码')).toBeVisible();
+  await expect(receipt.getByText('返回 2 条 · 共 2 条')).toBeVisible();
+  await detail.getByRole('button', { name: '上一步' }).click();
+  await expect(receipt.getByText('/openapi.json')).toBeVisible();
+  await detail.getByRole('button', { name: '1 ListNotes' }).click();
+  await expect(receipt.getByText('请求第 1 页 · 每页 100 条')).toBeVisible();
+  await expect(receipt.getByText('返回第 1 页 · 每页 100 条')).toBeVisible();
+  await page.getByRole('button', { name: '建图依据' }).click();
+  await expect(page.getByRole('dialog').getByText('3受限或已排除')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await detail.getByRole('button', { name: '走查这条路径' }).click();
+  await expect(page.getByRole('dialog').getByText('请求 · ListNotes')).toBeVisible();
+  await expect(page.getByText(/远端同步和外部系统不在验收范围/)).toBeVisible();
+  expect(images).toEqual([]);
+});
+
+test('仅离线 Host 的限定启动与读取 RPC 可以使用本地通道', async () => {
+  const { localRpc } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  expect(localRpc('/api/session/list')).toBe(true);
+  expect(localRpc('/api/settings/describe')).toBe(true);
+  expect(localRpc('/api/credentials/describe')).toBe(true);
+  expect(localRpc('/api/credentials/get')).toBe(false);
+  expect(localRpc('/api/credentials/set')).toBe(false);
+  expect(localRpc('/bundle/server/action', { action: 'settings/update', payload: { action: 'settings/get' } })).toBe(false);
+  expect(localRpc('/bundle/server/action', { payload: { action: 'settings/get' } })).toBe(true);
+  for (const path of ['/api/session/delete', 'https://example.org/api/session/list', '/api/../list', '/api/session/send', '/api/workspace/create'])
+    expect(localRpc(path)).toBe(false);
+  expect(localRpc('/bundle/server/action', { payload: { action: 'settings/update' } })).toBe(false);
+});
+
+test('进入功能页后只核对搜索框相邻的可见结果数量，不借用其他区域的数值', async ({ page }) => {
+  const { resultCounter, compareResults } = await import(new URL('../../../deploy/web-check/browser.mjs', import.meta.url).href);
+  await page.setContent('<section>展示首页</section><div id="bar"><span>1 项</span><input type="search"></div><footer>Showing 3 of 10 records</footer>');
+  const search = page.getByRole('searchbox');
+  const before = await resultCounter(page, search);
+  await search.fill('zero');
+  expect((await compareResults(page, before, '无匹配项')).ok).toBe(false);
+  await page.locator('span').evaluate(node => node.outerHTML = '<span>0 项</span>');
+  expect(await compareResults(page, before, '无匹配项')).toMatchObject({ ok: true, actual: '1 项 → 0 项' });
+  await page.locator('span').evaluate(node => node.outerHTML = '<span>1 项</span><span>0 项</span>');
+  expect(await compareResults(page, before, '无匹配项')).toMatchObject({ ok: false, actual: '未找到' });
+});

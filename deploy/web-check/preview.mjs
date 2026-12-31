@@ -58,4 +58,7 @@ if (mode === 'static') {
     HOST: '127.0.0.1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: root,
   } });
   child.on('exit', () => process.exitCode = 1);
-} else throw Error('Unknown preview type');
+} else {
+  const { launch } = await import('./runtime.mjs');
+  launch(mode);
+}

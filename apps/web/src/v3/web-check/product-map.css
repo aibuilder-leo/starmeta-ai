@@ -222,3 +222,29 @@
   .wc-source-index nav button { flex: 0 0 80%; }
   .wc-source-flow li > div { padding: 10px; }
 }
+
+.wc-runtime {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  border: 1px solid var(--wc-line); background: var(--wc-bg); border-radius: 12px; padding: 12px 16px; margin: 10px 0;
+}
+.wc-runtime > div, .wc-http > div, .wc-requests { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.wc-runtime > div span, .wc-http b, .wc-thumb.wc-endpoint b {
+  background: var(--wc-fill); color: var(--wc-blue); font: 600 12px ui-monospace, monospace; border-radius: 5px; padding: 3px 6px;
+}
+.wc-runtime > p { flex: 1 1 340px; font-size: 12px; }
+.wc-thumb.wc-endpoint { align-content: center; gap: 3px; height: auto; min-height: 80px; }
+.wc-thumb.wc-endpoint code { overflow: hidden; text-overflow: ellipsis; max-width: 100%; white-space: nowrap; font-weight: 620; color: inherit; }
+.wc-thumb.wc-endpoint small { margin: 0; font-size: 10.5px; }
+.wc-requests button { padding: 4px 7px; font-size: 12px; color: var(--wc-hint); }
+.wc-requests button[aria-current=step] { background: var(--wc-fill); border-color: var(--wc-blue); color: var(--wc-blue); }
+.wc-http { background: var(--wc-wash); border: 1px solid var(--wc-line); padding: 13px; border-radius: 10px; display: grid; gap: 9px; min-width: 0; }
+.wc-http > div:first-child { flex-wrap: nowrap; }
+.wc-http > div:first-child code { min-width: 0; padding: 0; color: inherit; }
+.wc-http-metrics span { display: grid; flex: 1 1 60px; font-variant-numeric: tabular-nums; }
+.wc-http-fields code { background: var(--wc-bg); }
+.wc-http details { font-size: 12px; }
+.wc-http summary { cursor: pointer; color: var(--wc-blue); }
+.wc-http details code { display: block; padding-left: 0; }
+.wc-counts { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); }
+.wc-counts span { display: grid; gap: 4px; padding: 12px; color: var(--wc-hint); background: var(--wc-wash); border-radius: 8px; font-size: 12px; }
+.wc-counts b { color: var(--fg, inherit); font-size: 18px; font-variant-numeric: tabular-nums; }

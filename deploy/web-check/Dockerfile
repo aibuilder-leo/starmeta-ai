@@ -11,7 +11,9 @@ COPY --from=deps /app/apps/rd-server/node_modules /app/apps/rd-server/node_modul
 COPY --from=deps /app/apps/rd-server/package.json /app/apps/rd-server/
 COPY --from=deps /app/packages/contracts/node_modules /app/packages/contracts/node_modules
 COPY --from=deps /app/packages/contracts/package.json /app/packages/contracts/
-COPY deploy/sandbox/workspace-tool.mjs deploy/web-check/preview.mjs deploy/web-check/browser.mjs /opt/starmate/
+# Copy only trusted runner code. Approved offline dependency packs under
+# /opt/runtime are added separately and pinned by the final worker digest.
+COPY deploy/sandbox/workspace-tool.mjs deploy/web-check/*.mjs deploy/web-check/asgi.py /opt/starmate/
 RUN command -v git && command -v timeout && test -x /ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright HOME=/home/starmate
 USER 10000:10000
