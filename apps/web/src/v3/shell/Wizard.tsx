@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DEFAULT_EMPLOYEE_BUDGET, EMPLOYEE_ACTIVE_LIMIT, ONBOARDING_SKILLS } from '@starmeta-ai/contracts/rd/browser';
+import { type PersonalLimits, ONBOARDING_SKILLS } from '@starmeta-ai/contracts/rd/browser';
 import { post } from '../http';
 import { api } from '../api';
 import { readyForProject } from '../employee/assignments';
@@ -29,6 +29,13 @@ export function Wizard({ projects, initialProjectId, onClose, onCreated }: {
   projects: Project[]; initialProjectId?: string | undefined; onClose: () => void; onCreated: (employee: V3Employee) => void;
 }) {
   const [step, setStep] = useState(0);
+  const [limits, setLimits] = useState<PersonalLimits>();
+  useEffect(() => {
+    if (step !== 2) return;
+    const c = new AbortController();
+    void api.personalBudget(c.signal).then(v => { if (!c.signal.aborted) setLimits(v.limits); }).catch(() => {});
+    return () => c.abort();
+  }, [step]);
   const [cardId, setCardId] = useState('fullstack');
   const card = CARDS.find((item) => item.id === cardId)!;
   const research = card.caps.includes('受控调研');
@@ -132,8 +139,8 @@ export function Wizard({ projects, initialProjectId, onClose, onCreated }: {
               <button type="button" aria-pressed={!restricted} className={!restricted ? 'on' : ''} onClick={() => setRisk('ask')}>按所选能力</button>
               <button type="button" disabled={!canInspect} aria-pressed={restricted} className={restricted ? 'on' : ''} onClick={() => setRisk('ro')}>只读</button></span></div>
             <div className="tiny">{restricted ? '只保留评审和分析能力，不允许修改代码或发布。评审意见仍受项目权限约束。' : '风险操作遵循项目审批规则。'}</div>
-            <div className="set-r"><span className="grow">自动触发的并发上限</span><span className="chip">{EMPLOYEE_ACTIVE_LIMIT} 件</span></div>
-            <div className="set-r"><span className="grow">自动触发的每周工时上限</span><span className="chip">{DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs / 3_600_000} 小时</span></div>
+            <div className="set-r"><span className="grow">我的并发上限</span><span className="chip">{limits ? limits.maxConcurrentWorkItems + ' 件' : '见预算设置'}</span></div>
+            <div className="set-r"><span className="grow">我的每周工时上限</span><span className="chip">{limits ? limits.weeklyWallMs / 3_600_000 + ' 小时' : '见预算设置'}</span></div>
             {projectIds.length > 0 && <><div className="set-r"><span className="grow">上岗前先试用</span><button type="button" aria-label="上岗前先试用" disabled={!canInspect} aria-pressed={canInspect && trial} className={canInspect && trial ? 'switch2 on' : 'switch2'} onClick={() => setTrial(value => !value)} /></div>
             <div className="tip">{!canInspect ? '当前能力不支持提交只读报告，无法安排上岗体检。'
               : !trial ? '只创建员工，暂不派发体检任务。'

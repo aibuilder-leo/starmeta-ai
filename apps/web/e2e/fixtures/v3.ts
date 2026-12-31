@@ -158,6 +158,10 @@ export async function installRoutes(page: Page, options: V3FixtureOptions = {}):
     { id: 'test-engineer', name: '测试研发', revision: '1.0.0', position: 'test', skills: ['code'] },
     { id: 'review-engineer', name: '评审研发', revision: '1.1.0', position: 'review', skills: ['review'] },
   ] } }));
+  await page.route('**/rd-api/api/me/budget', route => route.fulfill({ json: {
+    version: 0, runtimeTimeoutMs: 900_000, usage: [],
+    limits: { weeklyWallMs: 216_000_000, maxConcurrentWorkItems: 2, maxWallMs: 7_200_000, attemptTimeoutMs: null },
+  } }));
   await page.route('**/rd-api/api/overview', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
     projectRegistration: options.projectRegistration,
     runtime: { id: 'fake', simulated: true }, killSwitch: Boolean(options.killSwitch),

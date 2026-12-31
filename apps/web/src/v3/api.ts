@@ -9,6 +9,7 @@ import { openOverviewStream, openSessionStream } from './stream';
 import type { Connections } from './base-types';
 import type { AnswersBody, MemoryRecord, MetricsView, SessionListPage } from '@starmeta-ai/contracts/rd';
 import { AuditPage, type CreateSessionBody, SandboxOutputChunk } from '@starmeta-ai/contracts/rd/browser';
+import { PersonalBudgetView, TaskBudgetView, type PersonalLimits, type WorkTimeLimits } from '@starmeta-ai/contracts/rd/browser';
 import type { NotificationPrefs } from './notifications';
 import type {
   DeployTargetView, DutyView, Overview, Project, ProjectSystemView, ProposalView, ReleaseView, SandboxDiffView, SandboxOutputPage,
@@ -102,6 +103,15 @@ export const api = {
   retryEmployeeSetup: (id: string) => post<{ employee: V3Employee }>(`/api/employees/${encodeURIComponent(id)}/setup/retry`, {}),
   connections: (id: string) => rd<{ employeeId: string; credentialsAccepted: boolean; codeHost: Record<string, unknown>; systems: Array<Record<string, unknown>>; cannot: string[] }>(`/api/employees/${encodeURIComponent(id)}/connections`),
   projects: () => rd<{ projects: Project[] }>('/api/projects'),
+  personalBudget: (signal?: AbortSignal) => rd('/api/me/budget', { signal }).then(data => PersonalBudgetView.parse(data)),
+  savePersonalBudget: (expectedVersion: number, limits: PersonalLimits) =>
+    rd('/api/me/budget', { method: 'PUT', body: { expectedVersion, limits, confirmed: true },
+      idempotencyKey: browserRequestId() }).then(data => PersonalBudgetView.parse(data)),
+  taskBudget: (id: string, signal?: AbortSignal) =>
+    rd('/api/sessions/' + encodeURIComponent(id) + '/budget', { signal }).then(data => TaskBudgetView.parse(data)),
+  saveTaskBudget: (id: string, expectedVersion: number, limits: WorkTimeLimits) =>
+    rd('/api/sessions/' + encodeURIComponent(id) + '/budget', { method: 'PUT', body: { expectedVersion, limits, confirmed: true },
+      idempotencyKey: browserRequestId() }).then(data => TaskBudgetView.parse(data)),
   notificationPrefs: () => rd<{ prefs: NotificationPrefs }>('/api/me/notification-prefs'),
   saveNotificationPrefs: (prefs: NotificationPrefs) =>
     rd<{ prefs: NotificationPrefs }>('/api/me/notification-prefs', { method: 'PUT', body: prefs, idempotencyKey: browserRequestId() }),

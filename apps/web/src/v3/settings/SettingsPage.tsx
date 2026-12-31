@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
-import { DEFAULT_EMPLOYEE_BUDGET, initialBudget } from '@starmeta-ai/contracts/rd/browser';
+import { WorkBudget } from './WorkBudget';
 import { oidcMode, rdIdentity } from '../../rd-transport';
-import { formatHours } from '../MetricsPanel';
 import { api } from '../api';
 import { copy, publisherLabel, runtimeText } from '../copy';
 import type { Overview } from '../types';
@@ -88,14 +87,7 @@ export function SettingsPage({ overview, onChanged, notify }: {
             ]} />
           </Section>
         </>}
-        {tab === 'budget' && <Section title="预算">
-          <DefinitionList items={[
-            { label: '每名员工每周用量上限', value: formatHours(DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs) },
-            { label: '同时进行的工作项', value: `${DEFAULT_EMPLOYEE_BUDGET.maxConcurrentWorkItems} 个` },
-            { label: '单个工作项运行上限', value: formatHours(initialBudget().maxWallMs) },
-          ]} />
-          <p className="v3-tiny">默认值；修改需要确认。</p>
-        </Section>}
+        {tab === 'budget' && (overview?.preview ? <p>只读预览不展示个人预算。</p> : <WorkBudget employees={overview?.employees ?? []} />)}
         {tab === 'stop' && <Section title="紧急停用">
           <div className="v3-hstack">
             <div className="v3-grow"><p>{typeof killSwitch !== 'boolean' ? '紧急停用状态待确认。' : killSwitch ? '全局紧急停用已开启。' : '全局紧急停用已关闭。'}</p>

@@ -77,14 +77,18 @@ describe('DSH 编码运行时', () => {
     } finally { await diagnostic.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('启动阶段耗尽回合时限时报固定的超时码，不透出引擎内部错误', async () => {
+  it.each([
+    { timeoutMs: 300, attemptTimeoutMs: undefined },
+    { timeoutMs: 20_000, attemptTimeoutMs: 300 },
+  ])('启动耗尽回合时限时报固定的超时码，不透出引擎内部错误 %j', async ({ timeoutMs, attemptTimeoutMs }) => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-startup-timeout-'));
-    const slow = new DshCodingRuntime({ baseUrl, model: 'mock-model', apiKey: SECRET, timeoutMs: 300 });
+    const slow = new DshCodingRuntime({ baseUrl, model: 'mock-model', apiKey: SECRET, timeoutMs });
     try {
       const repo = ensureSeedRepo(join(dir, 'repo'));
       const place = new Workspace(dir).prepare({ repoPath: repo.path, publicNumber: 'T-slow', branch: 'starmate/T-slow' });
       const before = seen.length;
-      await expect(slow.run(attempt({ taskId: 'tsk_slow', runId: 'run_slow', nodeType: 'understand', cwd: place.cwd, home: place.home, goal: '合成启动超时', planConfirmed: false }))).rejects.toMatchObject({ name: 'RuntimeFailure', code: 'runtime_timeout' });
+      const ctx = attempt({ taskId: 'tsk_slow', runId: 'run_slow', nodeType: 'understand', cwd: place.cwd, home: place.home, goal: '合成启动超时', planConfirmed: false });
+      await expect(slow.run({ ...ctx, ...(attemptTimeoutMs && { attemptTimeoutMs }) })).rejects.toMatchObject({ name: 'RuntimeFailure', code: 'runtime_timeout' });
       expect(seen).toHaveLength(before);
     } finally { await slow.close(); rmSync(dir, { recursive: true, force: true }); }
   });

@@ -108,6 +108,8 @@ export class ControlPlane {
 
   background = false;
 
+  get workTimeoutMs() { return this.runtime.workTimeoutMs ?? null; }
+
   async dispatchQueued(): Promise<void> {
     return sessions.dispatchQueued(this.deps);
   }

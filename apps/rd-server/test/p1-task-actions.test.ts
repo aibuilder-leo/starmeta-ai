@@ -3,6 +3,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { DEFAULT_PERSONAL_LIMITS } from '@starmeta-ai/contracts/rd';
+import { updatePersonalBudget } from '../src/work-budget';
 import { AUTH_SESSION_COOKIE, createAuthService, SqliteAuthRepository } from '../src/auth';
 import { openServer } from '../src/boot';
 import { buildDshTaskPrompt } from '../src/dsh-coding';
@@ -367,3 +369,95 @@ it('retains the rejected delivery, PR and current rework version across a failed
     expect(() => p1RunAuthority(db, id, retry.runId)).not.toThrow();
   } finally { await f.close(); }
 }, 120_000);
+
+it('checks the current weekly allowance before dispatch or retry without consuming a retry on refusal', async () => {
+  const f = await fixture(new TransientFailure());
+  try {
+    const { cp, scheduler } = f.server;
+    const id = await f.start('核对近七天工时');
+    await f.drive();
+    const prior = JSON.parse(cp.store.mustTask(id).budget_json);
+    const hour = 3_600_000;
+    const failed = cp.store.systemPatch(id, { budget_json: JSON.stringify({ ...prior, spentMs: hour }) });
+    const change = (expectedVersion: number, weeklyWallMs: number) => updatePersonalBudget(cp.store, f.caller.subjectId,
+      { expectedVersion, confirmed: true, limits: { ...DEFAULT_PERSONAL_LIMITS, weeklyWallMs } }, null);
+    change(0, hour);
+    const now = new Date(Date.parse(failed.updated_at) + 60_000);
+    await scheduler.tick(now);
+    expect(() => f.actions.retry(f.caller, id, { expectedVersion: failed.version }, 'denied')).toThrow('近 7 天');
+    await expect(f.start('已到周上限')).rejects.toThrow('近 7 天');
+    expect(cp.store.listRuns(id)).toHaveLength(1);
+    expect(JSON.parse(cp.store.mustTask(id).budget_json).humanRetries).toBe(0);
+    change(1, 2 * hour);
+    await scheduler.tick(new Date(+now + 60_000));
+    await f.actions.drain();
+    expect(cp.store.listRuns(id)).toHaveLength(2);
+    expect(cp.store.mustTask(id).state).toBe('review');
+  } finally { await f.close(); }
+}, 90_000);
+
+it('uses the responsible account budget on dispatch and only changes an existing task through its own edit', async () => {
+  const timeouts: Array<number | undefined> = [];
+  class Recorded extends TransientFailure {
+    override run(ctx: AttemptContext) { timeouts.push(ctx.attemptTimeoutMs); return super.run(ctx); }
+  }
+  const f = await fixture(new Recorded());
+  try {
+    const sign = async (sub: string) => {
+      const token = randomBytes(32).toString('base64url');
+      new SqliteAuthRepository(f.server.cp.store.database).issueSession({ issuer: f.caller.issuer, sub, displayName: sub }, sub, {
+        tokenHash: createHash('sha256').update(token).digest('hex'), csrfKeyId: 's', expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      }, undefined, new Date().toISOString());
+      const cookie = AUTH_SESSION_COOKIE + '=' + token;
+      const read = (path: string) => f.server.app.inject({ url: '/rd-api/api' + path, headers: { cookie } });
+      const me = await read('/auth/me');
+      const write = (path: string, payload: object) => f.server.app.inject({ method: 'PUT', url: '/rd-api/api' + path, payload,
+        headers: { cookie, origin: 'https://rd.example.test', 'x-csrf-token': me.json().csrfToken, 'idempotency-key': randomBytes(16).toString('hex') } });
+      return { read, write };
+    };
+    const owner = await sign('owner'), peer = await sign('peer');
+    const account = '/me/budget';
+    const defaults = (await owner.read(account)).json();
+    expect(defaults).toMatchObject({ version: 0, limits: { maxWallMs: 7_200_000, attemptTimeoutMs: null } });
+    const limits = { maxWallMs: 9_000_000, attemptTimeoutMs: 24 * 60_000, weeklyWallMs: 36_000_000, maxConcurrentWorkItems: 1 };
+    const request = { expectedVersion: 0, limits, confirmed: true };
+    expect((await owner.write(account, { ...request, owner: 'peer' })).statusCode).toBe(400);
+    expect((await owner.write(account, request)).json()).toMatchObject({ version: 1, limits });
+    expect((await owner.write(account, request)).statusCode).toBe(409);
+    expect((await peer.read(account)).json()).toEqual(defaults);
+    await f.restart();
+    expect((await owner.read(account)).json().limits).toEqual(limits);
+    const id = await f.start('独立调整任务执行时长');
+    await expect(f.start('不可超出本人并发上限')).rejects.toThrow('并发上限');
+    await f.drive();
+    const url = '/sessions/' + id + '/budget';
+    const before = (await owner.read(url)).json();
+    expect(before).toMatchObject({ id, reason: null, maxWallMs: limits.maxWallMs, attemptTimeoutMs: limits.attemptTimeoutMs });
+    expect(timeouts).toEqual([limits.attemptTimeoutMs, limits.attemptTimeoutMs]);
+    const { store } = f.server.cp;
+    const previous = JSON.parse(store.mustTask(id).budget_json);
+    expect(previous.spentMs).toBeGreaterThan(0);
+    expect((await owner.read(account)).json().usage).toEqual([{ employeeId: f.employee.id, active: 0, spentMs: previous.spentMs }]);
+    expect((await owner.write(account, { ...request, expectedVersion: 1, limits: defaults.limits })).statusCode).toBe(200);
+    expect((await owner.read(url)).json()).toEqual(before);
+    const change = { expectedVersion: before.version, confirmed: true, limits: { maxWallMs: 10_800_000, attemptTimeoutMs: 30 * 60_000 } };
+    store.database.run("INSERT INTO p1_project_members(project_id,user_id,role) VALUES ('prj_demo','peer','owner')");
+    expect((await peer.read(url)).statusCode).toBe(403);
+    expect((await peer.write(url, change)).statusCode).toBe(403);
+    expect((await peer.read(account)).json().usage).toEqual([]);
+    expect((await owner.write(url, { ...change, limits: { ...change.limits, spentMs: 0 } })).statusCode).toBe(400);
+    const after = await owner.write(url, change);
+    expect(after.json(), after.body).toMatchObject(change.limits);
+    expect((await owner.write(url, change)).statusCode).toBe(409);
+    expect(JSON.parse(store.mustTask(id).budget_json)).toEqual({ ...previous, ...change.limits });
+    expect(store.database.all("SELECT actor_subject_id,target_version FROM audit_log WHERE task_id=? AND action='task.budget_changed'", id))
+      .toEqual([{ actor_subject_id: f.caller.subjectId, target_version: after.json().version }]);
+    expect(store.listRuns(id)).toHaveLength(1);
+    expect((await owner.read(account)).json().limits).toEqual(defaults.limits);
+    const retry = f.actions.retry(f.caller, id, { expectedVersion: after.json().version }, 'budget-retry');
+    await f.actions.drain(retry.operationId);
+    expect(timeouts.slice(2)).toEqual([change.limits.attemptTimeoutMs]);
+    expect(store.mustTask(id).state).toBe('review');
+    expect((await owner.read(url)).json().reason).toBeTruthy();
+  } finally { await f.close(); }
+}, 60_000);

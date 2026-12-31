@@ -145,7 +145,7 @@ const protectedReadRoutes = new Set([
   '/api/sessions/stream',
   '/api/projects/:id/members',
   '/api/projects/:id/member-candidates',
-  '/api/me/notification-prefs',
+  '/api/me/notification-prefs', '/api/me/budget', '/api/sessions/:id/budget',
   '/api/settings/integrations',
   ...taskReadRoutes,
   '/api/sessions/:id/deliveries/compare',
@@ -205,7 +205,7 @@ const protectedWriteRoutes = new Set([
   'POST /api/tasks/:id/archive', 'POST /api/tasks/:id/delete', 'POST /api/tasks/:id/dissolve',
   'POST /api/sessions/:id/publish/reconcile',
   'POST /api/sessions/:id/attention/remind',
-  'PUT /api/me/notification-prefs',
+  'PUT /api/me/notification-prefs', 'PUT /api/me/budget', 'PUT /api/sessions/:id/budget',
   'PUT /api/projects/:id/members/:userId',
   'DELETE /api/projects/:id/members/:userId',
   'PUT /api/sessions/:id/responsible-user',
@@ -456,7 +456,8 @@ export class P1Http {
     const handoffs = this.options.handoffs?.view(caller, task, Boolean(this.chat));
     const canMessage = !!this.options.controlPlane && !this.options.preview && !value.task.archivedAt && !value.task.deletedAt &&
       !value.task.groupDissolvedAt && this.options.access.allows(caller,'operate_task',{projectId:task.project_id,kind:'task',taskId});
-    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canMessage, canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
+    return { ...value, deliveries, ...(handoffs ? { workHandoffs: handoffs } : {}), ...(handling ? { handling } : {}), p1Features: { ...this.features(), canMessage, canDecideDelivery, canRetryDesignHandoff, approvableGateIds, canAnswer, canRetry, canReconcilePublish, canRemind,
+      canEditBudget: canOperate && caller.subjectId === task.responsible_user_id }, deliveryDecisions: this.options.decisions.forTask(taskId), session: {
       ...value.session, memoryTrails: this.options.preview ? [] : growth?.visibleMemoryTrails(caller, taskId) ?? [],
       memories: growth?.visibleTaskMemories(taskId) ?? [], proposedMemories: growth?.visibleTaskProposals(taskId) ?? [],
     } };
@@ -466,6 +467,17 @@ export class P1Http {
     const known = this.identities.get(req);
     if (!known || !this.sessionActive(known.session)) return false;
     try { this.authorizeTask(known.caller, ref); return true; } catch { return false; }
+  }
+
+  budgetCaller(req: FastifyRequest, ref?: string) {
+    const { caller, session } = this.identity(req);
+    if (!this.sessionActive(session)) throw new AuthError('auth_required');
+    if (this.options.preview) throw new ProjectAccessError('forbidden');
+    if (ref !== undefined) {
+      const task = this.options.access.requireTaskOperator(caller, ref);
+      if (task.responsible_user_id !== caller.subjectId) throw new ProjectAccessError('forbidden');
+    }
+    return caller;
   }
 
   /** 偏好存储使用的账号键：签发方与账号 ID。 */

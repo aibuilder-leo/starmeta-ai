@@ -90,7 +90,7 @@ export interface V3Session {
   desktop?: DesktopTaskView;
   workHandoffs?: WorkHandoffs;
   p1Features?: { deliveryComments: boolean; falsePass: boolean; observations: boolean; growth?: boolean; readOnlyPreview?: boolean; canDecideDelivery?: boolean; canMessage?:boolean;
-    canAnswer?: boolean; canRetry?: boolean; canRetryDesignHandoff?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[]; canRemind?: boolean };
+    canEditBudget?: boolean; canAnswer?: boolean; canRetry?: boolean; canRetryDesignHandoff?: boolean; canReconcilePublish?: boolean; approvableGateIds?: string[]; canRemind?: boolean };
   handling?: AttentionHandling;
   deliveryDecisions?: Array<{ id: string; deliveryVersion: number; decision: string; comment: string; decidedBy: string; decidedAt: string; reworkState: string | null; needsReconciliation?: number }>;
   task: {

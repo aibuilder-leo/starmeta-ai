@@ -1,3 +1,4 @@
+import { log } from './log';
 import { taskStyle } from './plain-language';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -141,6 +142,7 @@ interface Launch { child: ChildProcess; transport: JsonRpcLineTransport; request
 /** One bounded SDK subprocess per attempt; durable task/Run JSONL is resumed on the next attempt. */
 export class DshCodingRuntime implements AgentRuntime {
   readonly id = 'dsh' as const;
+  get workTimeoutMs() { return this.config.timeoutMs ?? 300_000; }
   private readonly active = new Map<string, ActiveRun>();
   constructor(private readonly config: DshModelConfig, private readonly fetchImpl: typeof fetch = fetch) {
     if (!config.baseUrl || !config.model) throw new Error('DSH 模型地址和模型名不能为空');
@@ -174,7 +176,10 @@ export class DshCodingRuntime implements AgentRuntime {
     const abort = new AbortController();
     // A confirmed repair can run a longer tool loop. The task budget and cancellation still apply.
     const repairTimeout = input.snapshot.intakeRepair && input.nodeType==='execute' ? this.config.intakeExecuteTimeoutMs : undefined;
-    const timeout = AbortSignal.timeout(repairTimeout ?? this.config.timeoutMs ?? 300_000);
+    const timeoutMs = input.attemptTimeoutMs ?? repairTimeout ?? this.workTimeoutMs;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    log.info('dsh.attempt_budget', { taskId: input.taskId, attemptId: input.attemptId, node: input.nodeType,
+      timeoutMs, source: input.attemptTimeoutMs ? 'task' : repairTimeout ? 'repair' : 'runtime' });
     const signal = AbortSignal.any([abort.signal, timeout, ...(input.signal ? [input.signal] : [])]);
     const ctx = { ...input, signal };
     let settle!: () => void;

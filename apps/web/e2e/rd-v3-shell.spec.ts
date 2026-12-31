@@ -719,6 +719,10 @@ test('可将已有员工分配到项目，按项目重试就绪，移出先确�
 
 test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修订与能力', async ({ page }) => {
   await mock(page);
+  await page.route('**/rd-api/api/me/budget', route => route.fulfill({ json: {
+    version: 2, runtimeTimeoutMs: 900_000, usage: [],
+    limits: { weeklyWallMs: 144_000_000, maxConcurrentWorkItems: 3, maxWallMs: 7_200_000, attemptTimeoutMs: null },
+  } }));
   await page.route('**/rd-api/api/employee-templates', route => route.fulfill({json: {templates: [
     {id:'test-engineer', name:'测试工程师', position:'test', revision:'1.0.0', skills:['code']},
   ]}}));
@@ -738,7 +742,8 @@ test('从岗位目录雇佣测试工程师，只提交选定的测试岗位修�
   await page.getByRole('checkbox', { name: /pay-service/ }).click();
   await expect(page.getByRole('button',{name:'上岗前先试用'})).toBeDisabled();
   await expect(page.getByRole('button',{name:'只读',exact:true})).toBeDisabled();
-  await expect(page.getByRole('dialog')).toContainText('60 小时');
+  await expect(page.getByRole('dialog')).toContainText('40 小时');
+  await expect(page.getByRole('dialog')).toContainText('3 件');
   await expect(page.getByRole('dialog')).not.toContainText('跑通测试');
   await checkWorkspaceAccess(page, '核对岗位能力和预算');
   await page.getByRole('button',{name:'创建并上岗'}).click();

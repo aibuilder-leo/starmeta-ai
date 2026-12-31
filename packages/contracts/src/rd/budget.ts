@@ -7,6 +7,8 @@ import { z } from 'zod';
  */
 export interface Budget {
   maxWallMs: number;
+  /** Pinned when work is created. Existing records without a value keep the runtime default. */
+  attemptTimeoutMs?: number;
   maxVerifyFails: number;
   spentMs: number;
   verifyFails: number;
@@ -36,6 +38,7 @@ export function initialBudget(partial?: Partial<Budget>): Budget {
     humanRetries: partial?.humanRetries ?? 0,
     baseWallMs: partial?.baseWallMs ?? maxWallMs,
   };
+  if (partial?.attemptTimeoutMs !== undefined) budget.attemptTimeoutMs = partial.attemptTimeoutMs;
   if (maxModelCostMilli !== undefined) budget.maxModelCostMilli = maxModelCostMilli;
   const baseModelCostMilli = partial?.baseModelCostMilli ?? maxModelCostMilli;
   if (baseModelCostMilli !== undefined) budget.baseModelCostMilli = baseModelCostMilli;
@@ -67,3 +70,46 @@ export const DEFAULT_EMPLOYEE_BUDGET: EmployeeBudget = { weeklyWallMs: 60 * 60 *
 export function isWeeklyBudgetExceeded(spentWallMs: number, budget: EmployeeBudget = DEFAULT_EMPLOYEE_BUDGET): boolean {
   return spentWallMs >= budget.weeklyWallMs;
 }
+
+const minute = 60_000;
+const week = 7 * 24 * 60 * minute;
+const wallTime = z.int().min(minute).max(week).multipleOf(minute);
+
+/** null follows the configured runtime, including any longer intake execution timeout. */
+export const WorkTimeLimits = z.object({
+  maxWallMs: wallTime,
+  attemptTimeoutMs: z.int().min(minute).max(60 * minute).multipleOf(minute).nullable(),
+}).strict();
+export type WorkTimeLimits = z.infer<typeof WorkTimeLimits>;
+
+export const PersonalLimits = WorkTimeLimits.extend({
+  weeklyWallMs: wallTime.multipleOf(60 * minute),
+  maxConcurrentWorkItems: z.int().min(1).max(20),
+}).strict();
+export type PersonalLimits = z.infer<typeof PersonalLimits>;
+
+export const DEFAULT_PERSONAL_LIMITS: PersonalLimits = {
+  ...DEFAULT_EMPLOYEE_BUDGET, maxWallMs: initialBudget().maxWallMs, attemptTimeoutMs: null,
+};
+
+export const PersonalBudgetChange = z.object({
+  expectedVersion: z.int().nonnegative(), limits: PersonalLimits, confirmed: z.literal(true),
+}).strict();
+export const TaskBudgetChange = z.object({
+  expectedVersion: z.int().positive(), limits: WorkTimeLimits, confirmed: z.literal(true),
+}).strict();
+
+export const PersonalBudgetView = z.object({
+  version: z.int().nonnegative(), limits: PersonalLimits,
+  runtimeTimeoutMs: z.int().positive().nullable(),
+  usage: z.array(z.object({ employeeId: z.string(), spentMs: z.number().nonnegative(), active: z.int().nonnegative() })),
+});
+export type PersonalBudgetView = z.infer<typeof PersonalBudgetView>;
+
+export const TaskBudgetView = z.object({
+  id: z.string(), version: z.int().positive(),
+  maxWallMs: z.int().positive(), spentMs: z.number().nonnegative(),
+  attemptTimeoutMs: z.int().positive().nullable(), runtimeTimeoutMs: z.int().positive().nullable(),
+  reason: z.string().nullable(), active: z.boolean(),
+});
+export type TaskBudgetView = z.infer<typeof TaskBudgetView>;

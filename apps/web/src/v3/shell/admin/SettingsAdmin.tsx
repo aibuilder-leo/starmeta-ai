@@ -3,11 +3,11 @@ import { MyConnectors } from './Connectors';
 import { EmployeeModelSettings } from '../../employee/EmployeeModelSettings';
 import { KstaffReports } from '../../settings/KstaffReports';
 import { useEffect, useState } from 'react';
-import { DEFAULT_EMPLOYEE_BUDGET, initialBudget, type AuditPage, type MetricsView } from '@starmeta-ai/contracts/rd/browser';
+import { WorkBudget } from '../../settings/WorkBudget';
+import type { AuditPage, MetricsView } from '@starmeta-ai/contracts/rd/browser';
 import { oidcMode, type RdIdentity } from '../../../rd-transport';
 import { api } from '../../api';
 import { logoutAccount } from '../../AccountCard';
-import { formatHours } from '../../MetricsPanel';
 import { publisherLabel, runtimeText } from '../../copy';
 import { loadNotificationPrefs, notificationSupported, readNotificationPrefs, saveNotificationPrefs } from '../../notifications';
 import { auditSummaryText } from '../../settings/auditLabels';
@@ -54,12 +54,11 @@ export function SettingsAdmin({ tab, overview, identity, refresh, onHire }: { ta
   const model = overview?.model ?? overview?.connections?.model;
   const publisher = overview?.publisher ?? overview?.connections?.publisher;
   const sandbox = overview?.sandbox;
-  const values = tab === 'runtime' ? [
+  const values = [
     ['模型连接', overview?.runtime?.simulated ? '模拟运行' : typeof model?.baseConfigured === 'boolean' ? model.baseConfigured ? '已配置' : '未配置' : '待确认'],
     ['沙箱隔离', sandbox ? sandbox.isolation + ' · ' + sandbox.network : '待确认'], ['发布方式', publisher === 'github' ? 'GitHub PR' : publisher === 'gitlab' ? 'GitLab MR' : publisher ? publisherLabel[publisher as keyof typeof publisherLabel] ?? publisher : '待确认'],
     ['运行时', overview?.runtime?.id === 'dsh' ? 'DSH' : runtimeText(overview?.runtime?.id)],
-  ] : [['每名员工每周用量上限', formatHours(DEFAULT_EMPLOYEE_BUDGET.weeklyWallMs)], ['单个工作项运行上限', formatHours(initialBudget().maxWallMs)],
-    ['同时进行的工作项', DEFAULT_EMPLOYEE_BUDGET.maxConcurrentWorkItems + ' 个']];
+  ];
   return <div className={`admin-settings admin-settings-${tab}`}>
     {tab==='connectors'&&identity?.provider!=='wps'&&<div className="cx-stack">
       <div>
@@ -81,7 +80,7 @@ export function SettingsAdmin({ tab, overview, identity, refresh, onHire }: { ta
       </section>
       {oidcMode && identity && <div className="acts admin-actions"><button className="btn" disabled={action.busy} onClick={() => void action.run(logoutAccount)}>退出登录</button></div>}</>}
     {tab === 'notify' && <section className="admin-card"><Row label="有事等我时浏览器通知"><Toggle label="浏览器通知" description="当前浏览器需要允许本站发送通知。" checked={prefs.enabled} onClick={changeNotify} disabled={!loaded || readOnly || action.busy || !notificationSupported()} /></Row><p className="tiny admin-card-note">开启后，工作项需要你处理时会在当前浏览器提醒。通知权限仍由浏览器控制。</p></section>}
-    {['runtime','budget'].includes(tab) && <section className="admin-card admin-summary-card"><div className="admin-summary-grid">{values.map(([label,value]) => <div className="admin-summary-item" key={label}><span>{label}</span><strong className={label === '模型连接' && value === '已配置' ? 'is-ok' : ''}>{value}</strong></div>)}</div></section>}
+    {tab === 'runtime' && <section className="admin-card admin-summary-card"><div className="admin-summary-grid">{values.map(([label,value]) => <div className="admin-summary-item" key={label}><span>{label}</span><strong className={label === '模型连接' && value === '已配置' ? 'is-ok' : ''}>{value}</strong></div>)}</div></section>}
     {tab === 'runtime' && <RuntimeCapabilityEntries overview={overview} />}
     {tab === 'integrations' && identity?.platformAdmin && <RuntimeIntegrationsAdmin overview={overview} />}
     {tab === 'kstaff' && !readOnly && (!oidcMode || identity?.platformAdmin) && <KstaffReports />}
@@ -96,9 +95,8 @@ export function SettingsAdmin({ tab, overview, identity, refresh, onHire }: { ta
       {overview.employees.some(e => e.id === employeeId) && <EmployeeModelSettings key={employeeId} id={employeeId} onSave={refresh} />}
       </section>
     </>}
-    {tab === 'budget' && <section className="admin-card admin-budget-card">{metrics?.maxProjectSandboxes && <Row label="单项目沙箱上限"><span className="chip">{metrics.maxProjectSandboxes} 个</span></Row>}<div className="grp-t">本周用量</div>{metrics?.weeklyWallMs != null && metrics.weeklyWallLimitMs != null && metrics.weeklyWallLimitMs > 0 ?
-      <><div className="meter"><i style={{ width: Math.min(100, Math.round(100 * metrics.weeklyWallMs / metrics.weeklyWallLimitMs)) + '%' }} /></div>
-        <div className="tiny">{formatHours(metrics.weeklyWallMs).replace(/ 小时$/, '') + ' / ' + formatHours(metrics.weeklyWallLimitMs) + (overview?.employees && !overview.employeesFailed ? '（' + overview.employees.length + ' 名员工）' : '')}</div></> : <div className="tiny">数据未提供</div>}</section>}
+    {tab === 'budget' && (readOnly ? <p>只读预览不展示个人预算。</p> :
+      <WorkBudget employees={overview?.employees ?? []} projectLimit={metrics?.maxProjectSandboxes ?? undefined} />)}
     {tab === 'stop' && <section className="admin-card admin-stop-card"><div className="need"><div className="need-h"><b>紧急停用</b></div><div className="need-d">立即停止所有员工的执行和新任务；正在等待审批的任务保留，解除后照常处理。</div>
       {canStop && typeof killed === 'boolean' && <div className="acts" style={{ marginTop: 8 }}><button className="btn ink sm" disabled={action.busy} onClick={() => setConfirm(true)}>{killed ? '解除紧急停用' : '紧急停用'}</button></div>}</div>
       <div className="admin-stop-status"><Row label="当前状态"><span className={'chip' + (killed === false ? ' ok' : '')}>{typeof killed !== 'boolean' ? '待确认' : killed ? '已停用' : '正常运行'}</span></Row></div>

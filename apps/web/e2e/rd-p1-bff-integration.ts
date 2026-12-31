@@ -143,6 +143,72 @@ async function verifyLearning(server: OpenedServer, owner: Page, withMemory: boo
     .toEqual([{ state: 'ready', version: 2 }]);
 }
 
+async function verifyPersonalBudget(page: Page) {
+  await page.goto(entry + '/#/v3/admin/settings/budget?shell=3');
+  const weekly = page.getByLabel('每名员工每周工时', { exact: true });
+  const concurrent = page.getByLabel('每名员工并发工作项', { exact: true });
+  const single = page.getByLabel('单个工作项总时长', { exact: true });
+  const timeout = page.getByLabel('单次执行超时', { exact: true });
+  const save = page.getByRole('button', { name: '保存预算' });
+  const confirm = page.getByRole('button', { name: '确认保存', exact: true });
+  await expect(weekly).toHaveValue('60');
+  await concurrent.fill('21');
+  await expect(save).toBeDisabled();
+  await weekly.fill('42');
+  await concurrent.fill('3');
+  await single.fill('150');
+  await page.getByRole('checkbox', { name: /平台默认/ }).uncheck();
+  await timeout.fill('30');
+  await save.click();
+  await expect(page.getByText('确认调整以下预算')).toBeVisible();
+  await page.getByRole('button', { name: '返回修改' }).click();
+  await expect(timeout).toHaveValue('30');
+  await save.click();
+  await confirm.click();
+  await expect(page.getByText('已保存。新工作项将使用这份预算。')).toBeVisible();
+  await page.reload();
+  await expect(weekly).toHaveValue('42');
+  await expect(concurrent).toHaveValue('3');
+  await expect(single).toHaveValue('150');
+  await expect(timeout).toHaveValue('30');
+  await page.getByRole('button', { name: '恢复默认值' }).click();
+  await save.click();
+  await confirm.click();
+  await expect(page.getByText('已保存。新工作项将使用这份预算。')).toBeVisible();
+  await expect(weekly).toHaveValue('60');
+  await expect(page.getByRole('checkbox', { name: /平台默认/ })).toBeChecked();
+}
+
+async function verifyTaskBudget(page: Page) {
+  const start = await page.evaluate(async body => {
+    const { csrfToken } = await (await fetch('./rd-api/api/auth/me')).json();
+    const response = await fetch('./rd-api/api/sessions', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrfToken, 'idempotency-key': body.requestId },
+      body: JSON.stringify(body) });
+    if (!response.ok) throw Error('Budget fixture failed ' + response.status);
+    return (await response.json() as { task: { id: string } }).task.id;
+  }, { requestId: 'budget-task', projectId: project, employeeId: employee, workKind: 'code',
+    runnerPref: 'auto', goal: '【需要澄清】补充演示项目的测试' });
+  await expect.poll(() => opened?.cp.store.mustTask(start).state, { timeout: 35_000 }).toBe('waiting');
+  await page.goto(entry + '/#/v3/g/' + start + '?shell=3');
+  const open = page.getByRole('button', { name: '调整预算', exact: true });
+  await open.click();
+  const dialog = page.getByRole('dialog', { name: /调整预算/ });
+  await expect(dialog.getByLabel('每名员工每周工时')).toHaveCount(0);
+  await dialog.getByLabel('单个工作项总时长').fill('160');
+  await dialog.getByRole('checkbox', { name: /平台默认/ }).uncheck();
+  await dialog.getByLabel('单次执行超时').fill('35');
+  await dialog.getByRole('button', { name: '保存预算' }).click();
+  await dialog.getByRole('button', { name: '确认保存' }).click();
+  await expect(dialog.getByText(/已保存。下次执行/)).toBeVisible();
+  await page.reload();
+  await open.click();
+  await expect(dialog.getByLabel('单次执行超时')).toHaveValue('35');
+  await expect(dialog.getByLabel('单个工作项总时长')).toHaveValue('160');
+  expect(opened?.cp.store.mustTask(start).state).toBe('waiting');
+  expect(opened?.cp.store.listRuns(start)).toHaveLength(1);
+}
+
 async function login(page: Page) {
   await page.goto(entry);
   await expect(page.getByRole('heading', { name: '登录 SkyCoder', exact: true })).toBeVisible();
@@ -483,6 +549,7 @@ try {
 
   // The shell preference lives in localStorage. Keep it independent of the legacy work page.
   const shell = await browser.newPage({ storageState: await colleague.context().storageState() });
+  await verifyPersonalBudget(shell);
   await shell.goto(entry + '/#/v3?shell=3');
   const inbox = shell.getByRole('region', { name: '项目交接' });
   await inbox.getByRole('button', { name: '查看交接并接手' }).click();
@@ -595,6 +662,10 @@ try {
   expect(followup.groupId).not.toBe(started.groupId);
   await expect(team.getByRole('link')).toHaveAttribute('href', '#/v3/g/' + followup.taskId);
   await expect(team.getByRole('link', { name: '查看交付' })).toBeVisible({ timeout: 35_000 });
+  expect(failedRequests).toEqual([]);
+  expect(pageErrors).toEqual([]);
+
+  await verifyTaskBudget(owner);
   expect(failedRequests).toEqual([]);
   expect(pageErrors).toEqual([]);
 

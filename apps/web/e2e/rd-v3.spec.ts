@@ -231,7 +231,9 @@ test.describe('P0-B v3 界面修复', () => {
     }
     await expect(page.getByText('GitLab（真实）')).toBeVisible();
     await page.getByRole('tab', { name: '预算' }).click();
-    await expect(page.getByText('2 小时', { exact: true })).toBeVisible();
+    await expect(page.getByLabel('单个工作项总时长')).toHaveValue('120');
+    await expect(page.getByLabel('单次执行超时')).toHaveValue('15');
+    await expect(page.getByLabel('单次执行超时')).toBeDisabled();
 
     await page.getByTestId('nav-new-project').click();
     const platform = page.getByRole('combobox', { name: '代码托管平台' });
@@ -606,10 +608,17 @@ test.describe('v3 常驻研发员工界面', () => {
     await expect(page.getByText('模型连接')).toBeVisible();
     await page.getByRole('tab', { name: '审计' }).click();
     await expect(page.getByText('派活 W-214')).toBeVisible();
-    // 预算三行去重：默认值说明只出现一次。
     await page.getByRole('tab', { name: '预算' }).click();
-    await expect(page.getByText('默认值；修改需要确认。')).toBeVisible();
-    await expect(page.getByText('（默认值，修改需确认）')).toHaveCount(0);
+    await expect(page.getByLabel('每名员工每周工时')).toHaveValue('60');
+    await expect(page.getByLabel('每名员工并发工作项')).toHaveValue('2');
+    await page.getByRole('checkbox', { name: /平台默认/ }).uncheck();
+    await page.getByLabel('单次执行超时').fill('61');
+    await expect(page.getByRole('button', { name: '保存预算' })).toBeDisabled();
+    await page.getByLabel('单次执行超时').fill('30');
+    await page.getByRole('button', { name: '保存预算' }).click();
+    await expect(page.getByText('确认调整以下预算')).toBeVisible();
+    await expect(page.getByText('30 分钟', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '返回修改' }).click();
     await page.getByRole('tab', { name: '紧急停用' }).click();
     await page.getByRole('switch', { name: '紧急停用' }).click();
     const dialog = page.getByTestId('kill-switch-dialog');
