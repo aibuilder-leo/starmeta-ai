@@ -126,8 +126,10 @@ it('uploads one daily report for all projects and invalidates a preview when ano
     expect((await submit(done, 'repeat')).statusCode).toBe(409);
     expect(uploads).toEqual([{ employee_code: 'v1', period_type: 'daily', period: day.period,
       sections: current.reports[0]!.sections }]);
-    expect(current.reports[0]!.sections[0]).toMatchObject({ title: '2 项开发工作通过验收',
-      content: expect.stringMatching(/2 个项目中新接 2 项工作，其中 2 项已通过验收.*\s+另有 1 个协作子任务/) });
+    expect(current.reports[0]!.sections[0]).toMatchObject({ title: '任务承接与验收',
+      content: expect.stringMatching(/2 个项目中新接 2 项工作。今天共 2 项通过人工验收.*\s+另有 1 个协作子任务/) });
+    expect(current.reports[0]!.sections[1]).toMatchObject({ title: '方案设计与开发',
+      content: expect.stringContaining('完成 2 项开发工作') });
   } finally { await pair.server.release(); removeTestDir(pair.dir); }
 });
 

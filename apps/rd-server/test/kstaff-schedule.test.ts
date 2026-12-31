@@ -90,7 +90,8 @@ it('uses the real admin route and scheduler once per due report, even when all c
     for (const periodType of ['daily', 'weekly'] as const) {
       const url = path + '?' + new URLSearchParams({ ...query, periodType });
       const report = KstaffPreview.parse((await alice.read(url)).json()).reports[0]!;
-      expect(report.sections[0]!.title).toContain('通过验收');
+      expect(report.sections[0]).toMatchObject({ title: '任务承接与验收', content: expect.stringContaining('1 项通过人工验收') });
+      expect(report.sections[1]?.title).toBe('方案设计与开发');
       expect(sentSections.get(periodType)).toEqual(report.sections);
       expect(report.changed).toBe(false);
       expect(report.receipt?.status).toBe('success');
